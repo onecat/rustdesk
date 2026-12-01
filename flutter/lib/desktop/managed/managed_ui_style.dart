@@ -40,3 +40,41 @@ Widget managedEmptyState(BuildContext context, IconData icon,
     ]),
   ));
 }
+
+const double managedConnectionControlHeight = 38;
+
+/// Shared form controls for desktop connection, file transfer and terminal.
+InputDecoration managedConnectionInputDecoration(BuildContext context, {
+  String? hint = '输入设备 ID 或 IP:端口',
+}) {
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  final border = OutlineInputBorder(
+    borderRadius: BorderRadius.circular(8),
+    borderSide: BorderSide(color: managedBorder(context)),
+  );
+  return InputDecoration(
+    hintText: hint,
+    hintStyle: TextStyle(fontSize: 13,
+      color: Theme.of(context).colorScheme.onSurface.withOpacity(0.48)),
+    filled: true,
+    fillColor: dark ? const Color(0xFF1B222B) : const Color(0xFFFAFBFC),
+    counterText: '',
+    isDense: true,
+    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    border: border,
+    enabledBorder: border,
+    focusedBorder: border.copyWith(
+      borderSide: BorderSide(color: Theme.of(context).colorScheme.primary)),
+  );
+}
+
+ButtonStyle managedConnectionButtonStyle(BuildContext context) =>
+    FilledButton.styleFrom(
+      backgroundColor: const Color(0xFF0878EF),
+      foregroundColor: Colors.white,
+      minimumSize: const Size(104, managedConnectionControlHeight),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );

@@ -21,7 +21,7 @@ class ManagedDashboardPage extends StatefulWidget {
 }
 
 class _ManagedDashboardPageState extends State<ManagedDashboardPage>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, WindowListener {
   Timer? _systemTimer;
   Timer? _ipTimer;
   Timer? _adminLockTimer;
@@ -59,6 +59,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
   void initState() {
     super.initState();
     windowManager.setTitle('CatDesk');
+    if (Platform.isWindows) windowManager.addListener(this);
     WidgetsBinding.instance.addObserver(this);
     gFFI.serverModel.addListener(_onServerModelChanged);
     _loadStaticInfo();
@@ -110,6 +111,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
 
   @override
   void dispose() {
+    if (Platform.isWindows) windowManager.removeListener(this);
     WidgetsBinding.instance.removeObserver(this);
     gFFI.serverModel.removeListener(_onServerModelChanged);
     _systemTimer?.cancel();
@@ -130,6 +132,20 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
       _refreshSystemInfo();
       _refreshRuntime();
     }
+  }
+
+  void _syncWindowMode() {
+    if (Platform.isWindows && mounted) {
+      unawaited(configureCatDeskMainWindow(
+        management: _adminUnlocked, restoreSavedPosition: false));
+    }
+  }
+
+  @override
+  void onWindowRestore() {
+    // A session/idle lock can happen while minimized. Apply the current
+    // mode when restored, rather than moving the minimized native window.
+    _syncWindowMode();
   }
 
   void _recordAdminActivity() {
@@ -359,6 +375,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
                 _recordAdminActivity();
               }
               if (dialogContext.mounted) Navigator.of(dialogContext).pop();
+              if (mounted) _syncWindowMode();
             }
 
             return AlertDialog(
@@ -420,6 +437,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
       _tabIndex = 0;
       _managedLaunchBusy = false;
     });
+    _syncWindowMode();
   }
 
   Future<void> _launchManagedTool({
@@ -451,51 +469,64 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
 
   Widget _managedToolLauncher({
     required IconData icon,
-    required String title,
-    required String description,
     required String buttonText,
     required bool fileTransfer,
     required bool terminal,
   }) {
+    final input = SizedBox(
+      height: managedConnectionControlHeight,
+      child: TextField(
+        controller: _managedTargetController,
+        enabled: !_managedLaunchBusy,
+        autocorrect: false,
+        enableSuggestions: false,
+        keyboardType: TextInputType.visiblePassword,
+        style: const TextStyle(fontSize: 14, height: 1.2),
+        textAlignVertical: TextAlignVertical.center,
+        decoration: managedConnectionInputDecoration(context),
+        onChanged: (_) {
+          _recordAdminActivity();
+          setState(() {});
+        },
+        onSubmitted: (_) => _launchManagedTool(
+            fileTransfer: fileTransfer, terminal: terminal),
+      ),
+    );
+    final action = SizedBox(
+      width: 112, height: managedConnectionControlHeight,
+      child: FilledButton.icon(
+        style: managedConnectionButtonStyle(context),
+        onPressed: _managedLaunchBusy ||
+                _managedTargetController.text.trim().isEmpty
+            ? null : () => _launchManagedTool(
+                fileTransfer: fileTransfer, terminal: terminal),
+        icon: _managedLaunchBusy
+            ? const SizedBox(width: 15, height: 15,
+                child: CircularProgressIndicator(strokeWidth: 2))
+            : Icon(icon, size: 16),
+        label: Text(buttonText),
+      ),
+    );
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
-      child: Align(alignment: Alignment.topLeft,
-        child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 680),
-          child: _card(context, title, icon,
-            Column(crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min, children: [
-                Text(description, style: TextStyle(fontSize: 13, color: _mutedColor)),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: _managedTargetController,
-                  enabled: !_managedLaunchBusy,
-                  keyboardType: TextInputType.visiblePassword,
-                  decoration: const InputDecoration(
-                    labelText: '设备 ID / IP 地址',
-                    hintText: '输入设备 ID 或 IP:端口',
-                    border: OutlineInputBorder(), isDense: true),
-                  onChanged: (_) {
-                    _recordAdminActivity();
-                    setState(() {});
-                  },
-                  onSubmitted: (_) => _launchManagedTool(
-                    fileTransfer: fileTransfer, terminal: terminal),
-                ),
-                const SizedBox(height: 12),
-                Align(alignment: Alignment.centerRight,
-                  child: FilledButton.icon(
-                    onPressed: _managedLaunchBusy ||
-                        _managedTargetController.text.trim().isEmpty
-                      ? null : () => _launchManagedTool(
-                          fileTransfer: fileTransfer, terminal: terminal),
-                    icon: _managedLaunchBusy
-                      ? const SizedBox(width: 16, height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2))
-                      : Icon(icon, size: 17),
-                    label: Text(buttonText),
-                  )),
-              ])),
-        ),
+      child: Container(
+        decoration: managedCardDecoration(context),
+        padding: const EdgeInsets.all(14),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Text('连接远程设备', style: TextStyle(
+            fontSize: 16, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 10),
+          LayoutBuilder(builder: (context, constraints) {
+            if (constraints.maxWidth < 300) {
+              return Column(crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [input, const SizedBox(height: 8),
+                  Align(alignment: Alignment.centerRight, child: action)]);
+            }
+            return Row(children: [
+              Expanded(child: input), const SizedBox(width: 8), action,
+            ]);
+          }),
+        ]),
       ),
     );
   }
@@ -507,17 +538,13 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
       case 2:
         return _managedToolLauncher(
           icon: Icons.folder_copy_outlined,
-          title: '文件传输',
-          description: '连接远程设备，上传或下载文件。',
-          buttonText: '打开文件传输',
+          buttonText: '文件传输',
           fileTransfer: true,
           terminal: false,
         );
       case 3:
         return _managedToolLauncher(
           icon: Icons.terminal_rounded,
-          title: '远程终端',
-          description: '连接远程设备，使用终端执行管理操作。',
           buttonText: '打开终端',
           fileTransfer: false,
           terminal: true,
@@ -710,7 +737,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
 
   Widget _dashboard(BuildContext context) {
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(12),
       child: LayoutBuilder(builder: (context, constraints) =>
           _dashboardContents(context, constraints.maxWidth)),
     );

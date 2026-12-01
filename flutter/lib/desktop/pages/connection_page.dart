@@ -405,24 +405,7 @@ class _ConnectionPageState extends State<ConnectionPage>
   /// UI for the remote ID TextField.
   /// Search for a peer.
   Widget _buildRemoteIDTextField(BuildContext context) {
-    var w = Container(
-      width: widget.managedPresentation ? double.infinity : 320 + 20 * 2,
-      padding: widget.managedPresentation ? const EdgeInsets.all(14) : const EdgeInsets.fromLTRB(20, 24, 20, 22),
-      decoration: widget.managedPresentation ? managedCardDecoration(context) : BoxDecoration(
-          borderRadius: const BorderRadius.all(Radius.circular(13)),
-          border: Border.all(color: Theme.of(context).colorScheme.background)),
-      child: Ink(
-        child: Column(
-          children: [
-            if (widget.managedPresentation)
-              const Align(alignment: Alignment.centerLeft, child: Text('连接远程设备',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600))).marginOnly(bottom: 10)
-            else
-              getConnectionPageTitle(context, false).marginOnly(bottom: 15),
-            Row(
-              children: [
-                Expanded(
-                    child: RawAutocomplete<Peer>(
+    final input = RawAutocomplete<Peer>(
                   optionsBuilder: (TextEditingValue textEditingValue) {
                     if (textEditingValue.text == '') {
                       _autocompleteOpts = const Iterable<Peer>.empty();
@@ -487,20 +470,23 @@ class _ConnectionPageState extends State<ConnectionPage>
                           focusNode: fieldFocusNode,
                           style: TextStyle(
                             fontFamily: 'WorkSans',
-                            fontSize: widget.managedPresentation ? 16 : 22,
-                            height: 1.4,
+                            fontSize: widget.managedPresentation ? 14 : 22,
+                            height: widget.managedPresentation ? 1.2 : 1.4,
                           ),
                           maxLines: 1,
                           cursorColor:
                               Theme.of(context).textTheme.titleLarge?.color,
-                          decoration: InputDecoration(
+                          textAlignVertical: widget.managedPresentation ? TextAlignVertical.center : null,
+                          decoration: widget.managedPresentation
+                              ? managedConnectionInputDecoration(context, hint: _idInputFocused.value ? null : '输入设备 ID 或 IP:端口')
+                              : InputDecoration(
                               filled: false,
                               counterText: '',
                               hintText: _idInputFocused.value
                                   ? null
-                                  : widget.managedPresentation ? '输入设备 ID 或 IP:端口' : translate('Enter Remote ID'),
+                                  : translate('Enter Remote ID'),
                               contentPadding: EdgeInsets.symmetric(
-                                  horizontal: 15, vertical: widget.managedPresentation ? 9 : 13)),
+                                  horizontal: 15, vertical: 13)),
                           controller: fieldTextEditingController,
                           inputFormatters: [IDTextInputFormatter()],
                           onChanged: (v) {
@@ -578,27 +564,28 @@ class _ConnectionPageState extends State<ConnectionPage>
                               ))),
                     );
                   },
-                )),
-              ],
-            ),
-            Padding(
-              padding: const EdgeInsets.only(top: 13.0),
-              child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                );
+    final actions = <Widget>[
                 SizedBox(
-                  height: widget.managedPresentation ? 34.0 : 28.0,
-                  child: ElevatedButton(
-                    onPressed: () {
-                      onConnect();
-                    },
-                    child: Text(translate("Connect")),
-                  ),
+                  height: widget.managedPresentation ? managedConnectionControlHeight : 28.0,
+                  width: widget.managedPresentation ? 104 : null,
+                  child: widget.managedPresentation
+                      ? FilledButton(
+                          style: managedConnectionButtonStyle(context),
+                          onPressed: () => onConnect(),
+                          child: Text(translate("Connect")),
+                        )
+                      : ElevatedButton(
+                          onPressed: () => onConnect(),
+                          child: Text(translate("Connect")),
+                        ),
                 ),
                 const SizedBox(width: 8),
                 Container(
-                  height: widget.managedPresentation ? 34.0 : 28.0,
-                  width: widget.managedPresentation ? 34.0 : 28.0,
+                  height: widget.managedPresentation ? managedConnectionControlHeight : 28.0,
+                  width: widget.managedPresentation ? managedConnectionControlHeight : 28.0,
                   decoration: BoxDecoration(
-                    border: Border.all(color: Theme.of(context).dividerColor),
+                    border: Border.all(color: widget.managedPresentation ? managedBorder(context) : Theme.of(context).dividerColor),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Center(
@@ -685,13 +672,50 @@ class _ConnectionPageState extends State<ConnectionPage>
                     ),
                   ),
                 ),
-              ]),
+    ];
+    final managed = widget.managedPresentation;
+    final field = managed
+        ? SizedBox(height: managedConnectionControlHeight, child: input)
+        : input;
+    final content = managed
+        ? LayoutBuilder(builder: (context, constraints) {
+            if (constraints.maxWidth < 350) {
+              return Column(crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  field, const SizedBox(height: 8),
+                  Row(mainAxisAlignment: MainAxisAlignment.end, children: actions),
+                ]);
+            }
+            return Row(children: [
+              Expanded(child: field),
+              const SizedBox(width: 8),
+              ...actions,
+            ]);
+          })
+        : Column(children: [
+            Row(children: [Expanded(child: field)]),
+            Padding(
+              padding: const EdgeInsets.only(top: 13.0),
+              child: Row(mainAxisAlignment: MainAxisAlignment.end, children: actions),
             ),
-          ],
-        ),
-      ),
+          ]);
+    final w = Container(
+      width: managed ? double.infinity : 320 + 20 * 2,
+      padding: managed ? const EdgeInsets.all(14) : const EdgeInsets.fromLTRB(20, 24, 20, 22),
+      decoration: managed ? managedCardDecoration(context) : BoxDecoration(
+          borderRadius: const BorderRadius.all(Radius.circular(13)),
+          border: Border.all(color: Theme.of(context).colorScheme.background)),
+      child: Ink(child: Column(children: [
+        if (managed)
+          const Align(alignment: Alignment.centerLeft,
+            child: Text('连接远程设备', style: TextStyle(
+              fontSize: 16, fontWeight: FontWeight.w600))).marginOnly(bottom: 10)
+        else
+          getConnectionPageTitle(context, false).marginOnly(bottom: 15),
+        content,
+      ])),
     );
-    return widget.managedPresentation ? w : Container(
+    return managed ? w : Container(
         constraints: const BoxConstraints(maxWidth: 600), child: w);
   }
 }
