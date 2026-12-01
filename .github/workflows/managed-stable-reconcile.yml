@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: rustdesk-managed-stable-reconcile
+  group: rustdesk-managed-stable-release
   cancel-in-progress: false
 
 jobs:
@@ -91,7 +91,7 @@ jobs:
                       expected_revision = 30000000 + build
                       if msi_revision != expected_revision or msi_revision <= 29833134:
                           continue
-                      upstream_version = version.split("-r", 1)[0]
+                      upstream_version = version.lower().split("-r", 1)[0]
                       if str(msi_product_version) != f"{upstream_version}.{msi_revision}":
                           continue
                   if len(sha256) != 64 or any(c not in "0123456789abcdef" for c in sha256):
