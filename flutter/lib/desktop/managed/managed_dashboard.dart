@@ -31,7 +31,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
 
   bool _adminUnlocked = false;
   int _tabIndex = 0;
-  bool _passwordSet = false;
+  bool _passwordRefreshBusy = false;
 
   String _version = '';
   String _build = '';
@@ -52,7 +52,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
   @override
   void initState() {
     super.initState();
-    windowManager.setTitle('RustDesk - Cat 定制版');
+    windowManager.setTitle('CatDesk');
     WidgetsBinding.instance.addObserver(this);
     gFFI.serverModel.addListener(_onServerModelChanged);
     _loadStaticInfo();
@@ -118,8 +118,6 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     final build = await bind.mainGetCommon(key: 'managed-build');
     final windowsVersion =
         await bind.mainGetCommon(key: 'managed-windows-version');
-    final passwordSet =
-        (await bind.mainGetCommon(key: 'permanent-password-set')) == 'true';
     if (!mounted) return;
     setState(() {
       _computerName = Platform.localHostname;
@@ -130,7 +128,6 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
           : windowsVersion;
       _version = version;
       _build = build;
-      _passwordSet = passwordSet;
     });
   }
 
@@ -269,7 +266,28 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     showToast(translate('Copied'));
   }
 
-  Future<void> _unlock() async {
+  Future<void> _refreshAccessPassword() async {
+    if (_passwordRefreshBusy) return;
+    setState(() => _passwordRefreshBusy = true);
+    final before = gFFI.serverModel.actualTemporaryPassword;
+    try {
+      await bind.mainUpdateTemporaryPassword();
+      for (var i = 0; i < 20; i++) {
+        if (!mounted) return;
+        await Future.delayed(const Duration(milliseconds: 250));
+        if (!mounted) return;
+        final now = gFFI.serverModel.actualTemporaryPassword;
+        if (now.isNotEmpty && now != before) return;
+      }
+      if (mounted) showToast('密码尚未刷新，请稍后重试');
+    } catch (_) {
+      if (mounted) showToast('密码刷新失败，请稍后重试');
+    } finally {
+      if (mounted) setState(() => _passwordRefreshBusy = false);
+    }
+  }
+
+  Future<void> _unlock({int initialTab = 1}) async {
     final controller = TextEditingController();
     var errorText = '';
     var busy = false;
@@ -299,7 +317,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
               if (mounted) {
                 setState(() {
                   _adminUnlocked = true;
-                  _tabIndex = 1;
+                  _tabIndex = initialTab;
                 });
                 _recordAdminActivity();
               }
@@ -543,7 +561,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
 
   Widget _card(BuildContext context, String title, IconData icon, Widget child) {
     return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 270),
+      constraints: const BoxConstraints(minHeight: 224),
       child: Card(
         elevation: 0,
         margin: EdgeInsets.zero,
@@ -559,12 +577,20 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
             children: [
               Row(
                 children: [
-                  Icon(icon, size: 20, color: MyTheme.accent),
-                  const SizedBox(width: 8),
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: MyTheme.accent.withOpacity(0.11),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(icon, size: 24, color: MyTheme.accent),
+                  ),
+                  const SizedBox(width: 12),
                   Text(
                     title,
                     style: const TextStyle(
-                      fontSize: 16,
+                      fontSize: 19,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -614,6 +640,44 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     );
   }
 
+  Widget _accessField(String label, String value,
+      {bool large = false, bool rotate = false}) {
+    final color = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        children: [
+          SizedBox(width: 92, child: Text(label)),
+          Expanded(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+              decoration: BoxDecoration(
+                color: color.primary.withOpacity(0.08),
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Row(children: [
+                Expanded(child: SelectableText(value.isEmpty ? '--' : value,
+                  maxLines: 1,
+                  style: TextStyle(fontSize: large ? 20 : 16,
+                    fontWeight: large ? FontWeight.w700 : FontWeight.w500))),
+                if (rotate) IconButton(
+                  tooltip: '刷新访问密码',
+                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                  padding: const EdgeInsets.all(6),
+                  onPressed: _passwordRefreshBusy ? null : _refreshAccessPassword,
+                  icon: _passwordRefreshBusy
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.refresh_rounded, size: 20),
+                ),
+                _copyButton(value),
+              ]),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _copyButton(String value) {
     return IconButton(
       tooltip: '复制',
@@ -647,6 +711,8 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
 
   Widget _dashboard(BuildContext context) {
     final id = gFFI.serverModel.serverId.text;
+    final accessPassword = gFFI.serverModel.actualTemporaryPassword;
+    final endpoint = _ip.isEmpty ? '' : '$_ip:21118';
     final connectStatus = gFFI.serverModel.connectStatus;
     final memoryPercent = _percent(_memoryUsedBytes, _memoryTotalBytes);
     final diskUsed =
@@ -662,7 +728,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
           _row('计算机名', _computerName, emphasize: true),
           _row('用户名', _userName),
           _row('Windows', _windowsVersion),
-          _row('Cat 版本', _version),
+          _row('CatDesk 版本', _version),
           _row('Build', _build),
         ],
       ),
@@ -674,12 +740,9 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
       Icons.security_rounded,
       Column(
         children: [
-          _row('RustDesk ID', id,
-              emphasize: true, trailing: _copyButton(id)),
-          _row('固定访问密码', _passwordSet ? '已启用' : '未配置'),
-          _row('IP Address', _ip.isEmpty ? '--' : _ip,
-              emphasize: true, trailing: _copyButton(_ip)),
-          _row('Direct Port', '21118'),
+          _accessField('CatDesk ID', id, large: true),
+          _accessField('访问密码', accessPassword, large: true, rotate: true),
+          _accessField('IP 地址', endpoint),
         ],
       ),
     );
@@ -736,7 +799,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
       Column(
         children: [
           _row(
-            'RustDesk Service',
+            'CatDesk 服务',
             '',
             trailing: _statusDot(
               bind.mainGetOptionSync(key: 'stop-service') != 'Y',
@@ -745,7 +808,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
             ),
           ),
           _row(
-            'Server',
+            '服务器连接',
             '',
             trailing: _statusDot(
               connectStatus == 1,
@@ -758,20 +821,33 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
             'Stable' + (_version.isEmpty ? '' : ' / ' + _version),
           ),
           const SizedBox(height: 10),
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               OutlinedButton.icon(
                 onPressed: id.isEmpty ? null : () => _copy(id),
                 icon: const Icon(Icons.badge_outlined, size: 18),
                 label: const Text('复制 ID'),
               ),
-              const SizedBox(width: 8),
               OutlinedButton.icon(
-                onPressed: _ip.isEmpty ? null : () => _copy(_ip),
+                onPressed: endpoint.isEmpty ? null : () => _copy(endpoint),
                 icon: const Icon(Icons.lan_outlined, size: 18),
                 label: const Text('复制 IP'),
               ),
-              const Spacer(),
+              OutlinedButton.icon(
+                onPressed: () {
+                  if (_adminUnlocked) {
+                    _recordAdminActivity();
+                    setState(() => _tabIndex = 5);
+                  } else {
+                    _unlock(initialTab: 5);
+                  }
+                },
+                icon: const Icon(Icons.system_update_alt_rounded, size: 17),
+                label: const Text('检查更新'),
+              ),
               IconButton(
                 tooltip: '刷新状态',
                 onPressed: () {
@@ -803,10 +879,10 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
       padding: const EdgeInsets.all(24),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          if (constraints.maxWidth >= 840) {
+          if (constraints.maxWidth >= 740) {
             return Column(
               children: [
-                equalRow(deviceCard, remoteCard),
+                equalRow(remoteCard, deviceCard),
                 const SizedBox(height: 16),
                 equalRow(systemCard, runtimeCard),
               ],
@@ -814,9 +890,9 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
           }
           return Column(
             children: [
-              deviceCard,
-              const SizedBox(height: 16),
               remoteCard,
+              const SizedBox(height: 16),
+              deviceCard,
               const SizedBox(height: 16),
               systemCard,
               const SizedBox(height: 16),
@@ -858,23 +934,32 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
             ),
             child: Row(
               children: [
-                const Icon(
-                  Icons.desktop_windows_rounded,
-                  color: MyTheme.accent,
-                  size: 24,
+                Container(
+                  width: 42, height: 42,
+                  decoration: BoxDecoration(color: MyTheme.accent, borderRadius: BorderRadius.circular(10)),
+                  child: const Icon(Icons.desktop_windows_rounded, color: Colors.white, size: 25),
                 ),
-                const SizedBox(width: 10),
-                const Text(
-                  'RustDesk - Cat 定制版',
-                  style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(width: 14),
-                _statusDot(
-                  connectStatus == 1,
-                  '在线',
-                  connectStatus == 0 ? '连接中' : '网络异常',
-                ),
+                const SizedBox(width: 12),
+                const Text('CatDesk', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
                 const Spacer(),
+                if (_adminUnlocked)
+                  PopupMenuButton<int>(
+                    tooltip: '管理功能',
+                    icon: const Icon(Icons.menu_rounded),
+                    initialValue: _tabIndex,
+                    onSelected: (value) {
+                      _recordAdminActivity();
+                      setState(() => _tabIndex = value);
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 0, child: Text('概览')),
+                      PopupMenuItem(value: 1, child: Text('连接')),
+                      PopupMenuItem(value: 2, child: Text('文件传输')),
+                      PopupMenuItem(value: 3, child: Text('远程终端')),
+                      PopupMenuItem(value: 4, child: Text('局域网')),
+                      PopupMenuItem(value: 5, child: Text('诊断')),
+                    ],
+                  ),
                 if (_adminUnlocked)
                   TextButton.icon(
                     onPressed: _lock,
@@ -882,65 +967,30 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
                     label: const Text('管理模式 · 10分钟自动锁定'),
                   )
                 else
-                  Tooltip(
-                    message: '进入管理模式',
-                    child: IconButton(
-                      onPressed: _unlock,
-                      icon: const Icon(Icons.lock_rounded),
-                    ),
+                  OutlinedButton.icon(
+                    onPressed: () => _unlock(),
+                    icon: const Icon(Icons.lock_rounded, size: 18),
+                    label: const Text('管理模式'),
                   ),
               ],
             ),
           ),
-          if (_adminUnlocked)
-            Container(
-              padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
-              alignment: Alignment.centerLeft,
-              child: SegmentedButton<int>(
-                segments: const [
-                  ButtonSegment<int>(
-                    value: 0,
-                    icon: Icon(Icons.dashboard_outlined),
-                    label: Text('概览'),
-                  ),
-                  ButtonSegment<int>(
-                    value: 1,
-                    icon: Icon(Icons.laptop_chromebook_rounded),
-                    label: Text('连接'),
-                  ),
-                  ButtonSegment<int>(
-                    value: 2,
-                    icon: Icon(Icons.folder_copy_outlined),
-                    label: Text('文件'),
-                  ),
-                  ButtonSegment<int>(
-                    value: 3,
-                    icon: Icon(Icons.terminal_rounded),
-                    label: Text('终端'),
-                  ),
-                  ButtonSegment<int>(
-                    value: 4,
-                    icon: Icon(Icons.radar_rounded),
-                    label: Text('局域网'),
-                  ),
-                  ButtonSegment<int>(
-                    value: 5,
-                    icon: Icon(Icons.health_and_safety_outlined),
-                    label: Text('诊断'),
-                  ),
-                ],
-                selected: {_tabIndex},
-                showSelectedIcon: false,
-                onSelectionChanged: (selection) {
-                  _recordAdminActivity();
-                  setState(() => _tabIndex = selection.first);
-                },
-              ),
-            ),
           Expanded(
             child: _adminUnlocked
                 ? _managedAdminContent()
                 : _dashboard(context),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.background,
+              border: Border(top: BorderSide(color: Theme.of(context).dividerColor.withOpacity(0.35))),
+            ),
+            child: Row(children: [
+              _statusDot(connectStatus == 1, '已连接服务器', connectStatus == 0 ? '连接中' : '网络异常'),
+              const Spacer(),
+              Text('v$_version / Build $_build', style: Theme.of(context).textTheme.bodySmall),
+            ]),
           ),
         ],
           ),

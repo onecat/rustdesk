@@ -90,6 +90,8 @@ type ConnMap = HashMap<i32, ConnInner>;
 pub struct ConnectionMeta {
     pub control_permissions: Option<ControlPermissions>,
     pub controlled_context: Option<ControlledContext>,
+    // Trusted local listener metadata, not peer-supplied login data.
+    pub direct_ip_listener: bool,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

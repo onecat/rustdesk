@@ -6,13 +6,17 @@ use hbb_common::{
 };
 use std::{collections::HashMap, net::Ipv4Addr, sync::Mutex};
 
-pub(crate) const MANAGED_VERSION: &str = "1.5.3-r2";
-pub(crate) const MANAGED_BUILD: u64 = 1017;
+pub(crate) const MANAGED_VERSION: &str = "1.5.3-r3";
+pub(crate) const MANAGED_BUILD: u64 = 1018;
 pub(crate) const MANAGED_UPDATE_MANIFEST_BASE: &str =
     "https://github.com/onecat/rustdesk/releases/download/managed-update";
 pub(crate) const MANAGED_GITHUB_FALLBACK_PREFIX: &str = "https://gh.catmak.name/";
 
 pub(crate) fn managed_updates_enabled() -> bool {
+    cfg!(target_os = "windows")
+}
+
+pub(crate) fn managed_password_policy_enabled() -> bool {
     cfg!(target_os = "windows")
 }
 
@@ -461,12 +465,13 @@ pub(crate) fn apply() {
         ] {
             settings.insert(key.to_owned(), value.to_owned());
         }
-        if has_preset_password {
+        if managed_password_policy_enabled() {
             settings.insert(keys::OPTION_APPROVE_MODE.to_owned(), "password".to_owned());
-            settings.insert(
-                keys::OPTION_VERIFICATION_METHOD.to_owned(),
-                "use-permanent-password".to_owned(),
-            );
+            settings.insert(keys::OPTION_VERIFICATION_METHOD.to_owned(), "use-both-passwords".to_owned());
+            settings.insert(keys::OPTION_TEMPORARY_PASSWORD_LENGTH.to_owned(), "8".to_owned());
+        } else if has_preset_password {
+            settings.insert(keys::OPTION_APPROVE_MODE.to_owned(), "password".to_owned());
+            settings.insert(keys::OPTION_VERIFICATION_METHOD.to_owned(), "use-permanent-password".to_owned());
         }
     }
 

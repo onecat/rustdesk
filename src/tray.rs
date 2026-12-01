@@ -106,13 +106,13 @@ fn make_tray() -> hbb_common::ResultType<()> {
             let ip = local_ipv4_for_tray();
             if count == 0 {
                 format!(
-                    "RustDesk - Cat 定制版\nIP: {}\n{}",
+                    "CatDesk\nIP: {}\n{}",
                     ip,
                     translate("Service is running".to_owned()),
                 )
             } else {
                 format!(
-                    "RustDesk - Cat 定制版\nIP: {}\n{} - {}",
+                    "CatDesk\nIP: {}\n{} - {}",
                     ip,
                     translate("Ready".to_owned()),
                     translate("{".to_string() + &format!("{count}") + "} sessions"),

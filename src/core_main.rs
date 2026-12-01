@@ -824,8 +824,15 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
         use winapi::um::winuser::WM_USER;
         let res = crate::platform::send_message_to_hnwd(
             &crate::platform::FLUTTER_RUNNER_WIN32_WINDOW_CLASS,
-            &crate::get_app_name(),
+            "CatDesk",
             (WM_USER + 2) as _, // referred from unilinks desktop pub
+            uni_links.as_str(),
+            false,
+        );
+        let res = res || crate::platform::send_message_to_hnwd(
+            &crate::platform::FLUTTER_RUNNER_WIN32_WINDOW_CLASS,
+            &crate::get_app_name(),
+            (WM_USER + 2) as _,
             uni_links.as_str(),
             false,
         );

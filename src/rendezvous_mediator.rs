@@ -46,6 +46,7 @@ fn connection_meta(
     ConnectionMeta {
         control_permissions,
         controlled_context,
+        direct_ip_listener: false,
     }
 }
 
@@ -1454,7 +1455,10 @@ async fn direct_server(server: ServerPtr) {
                             hbb_common::Stream::from(stream, local_addr),
                             addr,
                             false,
-                            ConnectionMeta::default(), // Direct connections don't have server-side user context.
+                            ConnectionMeta {
+                                direct_ip_listener: true,
+                                ..Default::default()
+                            }, // No rendezvous-server user context for IP direct access.
                         )
                         .await
                     );

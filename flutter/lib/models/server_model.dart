@@ -37,6 +37,7 @@ class ServerModel with ChangeNotifier {
   int _connectStatus = 0; // Rendezvous Server status
   String _verificationMethod = "";
   String _temporaryPasswordLength = "";
+  String _actualTemporaryPassword = "";
   bool _allowNumericOneTimePassword = false;
   String _approveMode = "";
   int _zeroClientLengthCounter = 0;
@@ -125,6 +126,9 @@ class ServerModel with ChangeNotifier {
   TextEditingController get serverId => _serverId;
 
   TextEditingController get serverPasswd => _serverPasswd;
+
+  // Raw value synchronized from the server; never copy a placeholder as a password.
+  String get actualTemporaryPassword => _actualTemporaryPassword;
 
   List<Client> get clients => _clients;
 
@@ -247,6 +251,14 @@ class ServerModel with ChangeNotifier {
       update = true;
     }
     var stopped = await mainGetBoolOption(kOptionStopService);
+    final actualPassword = (verificationMethod == kUsePermanentPassword ||
+            stopped || _approveMode == 'click')
+        ? ''
+        : temporaryPassword;
+    if (_actualTemporaryPassword != actualPassword) {
+      _actualTemporaryPassword = actualPassword;
+      update = true;
+    }
     final oldPwdText = _serverPasswd.text;
     if (verificationMethod == kUsePermanentPassword) {
       _serverPasswd.text = translate('password-hidden-tip');

@@ -271,6 +271,7 @@ pub struct SessionKey {
     peer_id: String,
     name: String,
     session_id: u64,
+    direct_ip_listener: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -413,6 +414,7 @@ pub struct Connection {
     server_audit_conn: String,
     server_audit_file: String,
     controlled_context: Option<ControlledContext>,
+    direct_ip_listener: bool,
     lr: LoginRequest,
     // Authentication retries may update credentials, but not the requested session scope.
     // A digest, so no peer-controlled strings are retained.
@@ -523,6 +525,36 @@ fn drm_can_serve_login_screen() -> bool {
     false
 }
 
+// Only the trusted local direct-access listener may accept fixed passwords.
+fn permanent_auth_allowed(managed: bool, direct_ip: bool, enabled: bool, logon_fallback: bool) -> bool {
+    (!managed || direct_ip) && (enabled || logon_fallback)
+}
+
+#[cfg(test)]
+mod managed_password_policy_tests {
+    use super::{permanent_auth_allowed, SessionKey};
+
+    #[test]
+    fn id_routes_never_accept_permanent_passwords_including_logon_fallback() {
+        for enabled in [false, true] {
+            for fallback in [false, true] {
+                assert!(!permanent_auth_allowed(true, false, enabled, fallback));
+            }
+        }
+        assert!(permanent_auth_allowed(true, true, true, false));
+        assert!(permanent_auth_allowed(true, true, false, true));
+        assert!(!permanent_auth_allowed(true, true, false, false));
+        assert!(permanent_auth_allowed(false, false, true, false));
+    }
+
+    #[test]
+    fn recent_session_cache_is_scoped_to_connection_entry() {
+        let id = SessionKey { peer_id: "peer".into(), name: "name".into(), session_id: 1, direct_ip_listener: false };
+        let ip = SessionKey { direct_ip_listener: true, ..id.clone() };
+        assert_ne!(id, ip);
+    }
+}
+
 impl Connection {
     pub async fn start(
         addr: SocketAddr,
@@ -535,6 +567,7 @@ impl Connection {
         let super::ConnectionMeta {
             control_permissions,
             controlled_context,
+            direct_ip_listener,
         } = meta;
         // Android is not supported yet, so we always set control_permissions to None.
         #[cfg(target_os = "android")]
@@ -621,6 +654,7 @@ impl Connection {
             server_audit_conn: "".to_owned(),
             server_audit_file: "".to_owned(),
             controlled_context,
+            direct_ip_listener,
             lr: Default::default(),
             login_scope: None,
             peer_argb: 0u32,
@@ -2632,7 +2666,12 @@ impl Connection {
                 return true;
             }
         }
-        if password::permanent_enabled() || allow_permanent_password {
+        if permanent_auth_allowed(
+            crate::managed_config::managed_password_policy_enabled(),
+            self.direct_ip_listener,
+            password::permanent_enabled(),
+            allow_permanent_password,
+        ) {
             let print_fallback = || {
                 if allow_permanent_password && !password::permanent_enabled() {
                     log::info!("Permanent password accepted via logon-screen fallback");
@@ -3037,7 +3076,9 @@ impl Connection {
             let is_logon = || crate::platform::is_prelogin();
 
             let allow_logon_screen_password =
-                crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
+                (!crate::managed_config::managed_password_policy_enabled()
+                    || self.direct_ip_listener)
+                    && crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
                     && is_logon();
 
             if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
@@ -5808,6 +5849,7 @@ impl Connection {
             peer_id: self.lr.my_id.clone(),
             name: self.lr.my_name.clone(),
             session_id: self.lr.session_id,
+            direct_ip_listener: self.direct_ip_listener,
         }
     }
 
@@ -7874,6 +7916,7 @@ mod test {
             peer_id: peer.to_owned(),
             name: "".to_owned(),
             session_id,
+            direct_ip_listener: false,
         };
         let conn = |conn_id, conn_type, session_key| AuthedConn {
             conn_id,
