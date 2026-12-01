@@ -10,7 +10,7 @@ on:
         type: boolean
   push:
     branches:
-      - rustdesk-managed-1.5.3-r7
+      - rustdesk-managed-1.5.3-r8
     paths-ignore:
       - ".github/workflows/managed-windows-msi.yml"
 
@@ -29,8 +29,8 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_ROOT: "C:\\vcpkg"
   VERSION: "1.5.3"
-  MANAGED_VERSION: "1.5.3-r7"
-  MANAGED_BUILD: "1022"
+  MANAGED_VERSION: "1.5.3-R8"
+  MANAGED_BUILD: "1023"
   MSI_REVISION_BASE: "30000000"
   # Public, stable salt for Managed permanent-password hashing. Keep unchanged
   # across future Managed releases so remembered peer credentials remain valid.
@@ -410,7 +410,11 @@ jobs:
 
   publish-release:
     name: publish-release
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+    # Explicit one-time approved promotion; ordinary pushes remain test builds.
+    if: >-
+      github.ref == 'refs/heads/rustdesk-managed-1.5.3-r8' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.publish_release) ||
+       (github.event_name == 'push' && github.event.head_commit.message == 'release: publish CatDesk 1.5.3-R8 Build 1023 to Stable'))
     needs: [build-x64-msi]
     runs-on: ubuntu-22.04
     steps:
@@ -442,6 +446,8 @@ jobs:
               raise SystemExit("managed-build.json MSI ProductVersion mismatch")
           if expected_revision <= 29833134:
               raise SystemExit("Managed MSI revision is not newer than r4")
+          if meta.get("msi_file") != f"rustdesk-managed-{expected_version}-x86_64.msi":
+              raise SystemExit("Unexpected MSI filename")
           msi = root / str(meta.get("msi_file", ""))
           if not msi.is_file():
               raise SystemExit("MSI listed in managed-build.json is missing")
@@ -452,6 +458,8 @@ jobs:
           if len(data) != int(meta.get("size", -1)):
               raise SystemExit("MSI size mismatch")
           source_sha = str(meta.get("source_sha", ""))
+          if source_sha != os.environ["GITHUB_SHA"]:
+              raise SystemExit("MSI does not belong to this approved source commit")
           if len(source_sha) != 40 or any(ch not in "0123456789abcdefABCDEF" for ch in source_sha):
               raise SystemExit("source_sha is invalid")
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
@@ -464,23 +472,87 @@ jobs:
           )
           PY
 
-      - name: Publish immutable Managed Release
+      - name: Check current Stable before publishing
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p previous-stable
+          gh release download managed-update --repo "$GITHUB_REPOSITORY" \
+            --pattern stable.json --dir previous-stable
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          old = json.loads(Path("previous-stable/stable.json").read_text())
+          if old["channel"] != "stable" or int(old["build"]) > int(os.environ["MANAGED_BUILD"]):
+              raise SystemExit("Refusing to downgrade or replace a different channel")
+          if int(old["build"]) == int(os.environ["MANAGED_BUILD"]):
+              if old["version"] != os.environ["MANAGED_VERSION"] or old["package"]["sha256"] != os.environ["MSI_SHA256"]:
+                  raise SystemExit("Refusing to replace a different package at the same build")
+          print("Current Stable:", old["version"], old["build"])
+          PY
+
+      - name: Publish immutable CatDesk Release
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           TAG="managed-${MANAGED_VERSION}"
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "Release $TAG already exists. Refusing to replace an immutable Managed release."
-            exit 1
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; verify identical assets without overwriting."
+          else
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+              echo "Tag already exists; refusing ambiguous source."
+              exit 1
+            fi
+            gh release create "$TAG" \
+              "release-input/$MSI_FILE" \
+              "release-input/$MSI_FILE.sha256" \
+              "release-input/managed-build.json" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$SOURCE_SHA" \
+              --title "CatDesk ${MANAGED_VERSION}" \
+              --notes "CatDesk 1.5.3-R8 (Build 1023), based on RustDesk 1.5.3. Includes the compact four-card dashboard, management sidebar, inline connection forms, ID/IP password policy and public update checks approved in Build 1022. SHA-256: $MSI_SHA256" \
+              --latest
           fi
-          gh release create "$TAG" \
-            "release-input/$MSI_FILE" \
-            "release-input/$MSI_FILE.sha256" \
-            "release-input/managed-build.json" \
-            --repo "${{ github.repository }}" \
-            --target "$SOURCE_SHA" \
-            --title "RustDesk Managed ${MANAGED_VERSION}" \
-            --notes "Managed build ${MANAGED_BUILD}, based on RustDesk 1.5.3. Supports optional MSI properties REMOTE_PASSWORD and ADMIN_PASSWORD for per-machine credential overrides. SHA-256: $MSI_SHA256"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$SOURCE_SHA"
+          test "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
+          mkdir -p published-release
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$MSI_FILE" --pattern "$MSI_FILE.sha256" \
+            --pattern managed-build.json --dir published-release
+          cmp "release-input/$MSI_FILE" "published-release/$MSI_FILE"
+          cmp "release-input/$MSI_FILE.sha256" "published-release/$MSI_FILE.sha256"
+          cmp release-input/managed-build.json published-release/managed-build.json
 
+      - name: Promote verified CatDesk Release to Stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import datetime as dt, json, os
+          from pathlib import Path
+          meta = json.loads(Path("published-release/managed-build.json").read_text(encoding="utf-8-sig"))
+          manifest = {
+              "schema": 1, "channel": "stable",
+              "version": meta["version"], "build": int(meta["build"]),
+              "published_at": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+              "package": {
+                  "url": f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/managed-{meta['version']}/{meta['msi_file']}",
+                  "sha256": meta["sha256"], "size": int(meta["size"]),
+              },
+              "rollout": 100, "mandatory": False,
+          }
+          Path("stable.json").write_text(json.dumps(manifest, separators=(",", ":"), sort_keys=True)+"\n", encoding="utf-8")
+          print(json.dumps(manifest, indent=2))
+          PY
+          gh release upload managed-update stable.json --clobber --repo "$GITHUB_REPOSITORY"
+          mkdir -p verified-stable
+          gh release download managed-update --repo "$GITHUB_REPOSITORY" \
+            --pattern stable.json --dir verified-stable
+          cmp stable.json verified-stable/stable.json
+          echo "Stable now points to the verified CatDesk 1.5.3-R8 MSI."
