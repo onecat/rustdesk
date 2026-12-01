@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'managed_update_controller.dart';
+import 'managed_ui_style.dart';
 
 class ManagedDiagnosticsPage extends StatefulWidget {
   const ManagedDiagnosticsPage({Key? key, this.updateController}) : super(key: key);
@@ -305,16 +306,18 @@ $items | ConvertTo-Json -Compress
 
   Widget _section(String title, IconData icon, Widget child) {
     return Card(
+      color: managedSurface(context),
+      surfaceTintColor: Colors.transparent,
       elevation: 0,
-      margin: const EdgeInsets.only(bottom: 16),
+      margin: const EdgeInsets.only(bottom: 12),
       shape: RoundedRectangleBorder(
         side: BorderSide(
-          color: Theme.of(context).dividerColor.withOpacity(0.35),
+          color: managedBorder(context),
         ),
         borderRadius: BorderRadius.circular(12),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.all(14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -331,7 +334,7 @@ $items | ConvertTo-Json -Compress
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
             child,
           ],
         ),
@@ -346,7 +349,7 @@ $items | ConvertTo-Json -Compress
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
-            width: 150,
+            width: 112,
             child: Text(
               label,
               style: TextStyle(
@@ -527,7 +530,7 @@ $items | ConvertTo-Json -Compress
           '${_updateState['current_version'] ?? '--'} / Build $currentBuild',
         ),
         _kv(
-          'Stable 最新',
+          'Stable 版本',
           _updateState['available_version'] == null
               ? '--'
               : '${_updateState['available_version']} / Build ${availableBuild ?? '--'}',
@@ -552,23 +555,20 @@ $items | ConvertTo-Json -Compress
   @override
   Widget build(BuildContext context) {
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(24),
+      padding: const EdgeInsets.all(16),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              const Expanded(
-                child: Text(
-                  '网络、服务器与更新诊断',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-                ),
-              ),
               OutlinedButton.icon(
                 onPressed: _loadingNetwork ? null : _loadNetworkInfo,
                 icon: const Icon(Icons.lan_outlined, size: 18),
                 label: const Text('刷新网络'),
               ),
-              const SizedBox(width: 8),
               OutlinedButton.icon(
                 onPressed: _runningDiagnostics ? null : _runDiagnostics,
                 icon: _runningDiagnostics
@@ -580,8 +580,7 @@ $items | ConvertTo-Json -Compress
                     : const Icon(Icons.health_and_safety_outlined, size: 18),
                 label: const Text('重新诊断'),
               ),
-              const SizedBox(width: 8),
-              FilledButton.icon(
+              if (widget.updateController == null) FilledButton.icon(
                 onPressed: _checkingUpdate ? null : _updates.check,
                 icon: _checkingUpdate
                     ? const SizedBox(
@@ -594,7 +593,7 @@ $items | ConvertTo-Json -Compress
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
           _section('高级网络信息', Icons.lan_outlined, _networkSection()),
           _section('服务器连接详情', Icons.dns_outlined, _serverSection()),
           _section(

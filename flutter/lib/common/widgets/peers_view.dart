@@ -5,6 +5,7 @@ import 'package:dynamic_layouts/dynamic_layouts.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/desktop/managed/managed_ui_style.dart';
 import 'package:flutter_hbb/models/ab_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -187,6 +188,14 @@ class _PeersViewState extends State<_PeersView>
       child: Consumer<Peers>(builder: (context, peers, child) {
         if (peers.peers.isEmpty) {
           gFFI.peerTabModel.setCurrentTabCachedPeers([]);
+          if (ManagedUiScope.active(context)) {
+            final event = widget.peers.loadEvent;
+            final title = event == LoadEvent.recent ? '暂无最近连接' :
+                event == LoadEvent.favorite ? '暂无收藏设备' :
+                event == LoadEvent.lan ? '暂无发现设备' : '暂无设备';
+            return managedEmptyState(context, Icons.desktop_windows_outlined, title,
+                event == LoadEvent.recent ? '已连接的设备将在这里显示' : '');
+          }
           return Center(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,

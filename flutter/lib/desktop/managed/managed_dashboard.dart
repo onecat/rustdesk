@@ -10,6 +10,7 @@ import 'package:flutter_hbb/desktop/managed/managed_diagnostics_page.dart';
 import 'package:flutter_hbb/desktop/managed/managed_lan_page.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'managed_update_controller.dart';
+import 'managed_ui_style.dart';
 import 'package:window_manager/window_manager.dart';
 
 class ManagedDashboardPage extends StatefulWidget {
@@ -378,7 +379,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
                   onSubmitted: (_) => submit(),
                   decoration: InputDecoration(
                     labelText: '管理密码',
-                    hintText: '输入密码以显示连接功能',
+                    hintText: '输入管理密码以解锁',
                     errorText: errorText.isEmpty ? null : errorText,
                   ),
                 ),
@@ -426,7 +427,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     required bool terminal,
   }) async {
     final id = _managedTargetController.text.trim();
-    if (id.isEmpty || _managedLaunchBusy) return;
+    if (!_adminUnlocked || id.isEmpty || _managedLaunchBusy) return;
     _recordAdminActivity();
     setState(() => _managedLaunchBusy = true);
     try {
@@ -456,94 +457,44 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     required bool fileTransfer,
     required bool terminal,
   }) {
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 620),
-          child: Card(
-            elevation: 0,
-            shape: RoundedRectangleBorder(
-              side: BorderSide(
-                  color: Theme.of(context).dividerColor.withOpacity(0.35)),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(icon, color: MyTheme.accent, size: 24),
-                      const SizedBox(width: 10),
-                      Text(
-                        title,
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    description,
-                    style: TextStyle(
-                      color: Theme.of(context)
-                          .textTheme
-                          .bodyMedium
-                          ?.color
-                          ?.withOpacity(0.72),
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  TextField(
-                    controller: _managedTargetController,
-                    enabled: !_managedLaunchBusy,
-                    autofocus: true,
-                    keyboardType: TextInputType.visiblePassword,
-                    decoration: const InputDecoration(
-                      labelText: '远程 RustDesk ID',
-                      hintText: '输入目标设备 ID',
-                      border: OutlineInputBorder(),
-                    ),
-                    onChanged: (_) {
-                      _recordAdminActivity();
-                      setState(() {});
-                    },
-                    onSubmitted: (_) {
-                      _launchManagedTool(
-                        fileTransfer: fileTransfer,
-                        terminal: terminal,
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 16),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: FilledButton.icon(
-                      onPressed: _managedLaunchBusy ||
-                              _managedTargetController.text.trim().isEmpty
-                          ? null
-                          : () => _launchManagedTool(
-                                fileTransfer: fileTransfer,
-                                terminal: terminal,
-                              ),
-                      icon: _managedLaunchBusy
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : Icon(icon, size: 18),
-                      label: Text(buttonText),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Align(alignment: Alignment.topLeft,
+        child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 680),
+          child: _card(context, title, icon,
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min, children: [
+                Text(description, style: TextStyle(fontSize: 13, color: _mutedColor)),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: _managedTargetController,
+                  enabled: !_managedLaunchBusy,
+                  keyboardType: TextInputType.visiblePassword,
+                  decoration: const InputDecoration(
+                    labelText: '设备 ID / IP 地址',
+                    hintText: '输入设备 ID 或 IP:端口',
+                    border: OutlineInputBorder(), isDense: true),
+                  onChanged: (_) {
+                    _recordAdminActivity();
+                    setState(() {});
+                  },
+                  onSubmitted: (_) => _launchManagedTool(
+                    fileTransfer: fileTransfer, terminal: terminal),
+                ),
+                const SizedBox(height: 12),
+                Align(alignment: Alignment.centerRight,
+                  child: FilledButton.icon(
+                    onPressed: _managedLaunchBusy ||
+                        _managedTargetController.text.trim().isEmpty
+                      ? null : () => _launchManagedTool(
+                          fileTransfer: fileTransfer, terminal: terminal),
+                    icon: _managedLaunchBusy
+                      ? const SizedBox(width: 16, height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                      : Icon(icon, size: 17),
+                    label: Text(buttonText),
+                  )),
+              ])),
         ),
       ),
     );
@@ -552,15 +503,12 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
   Widget _managedAdminContent() {
     switch (_tabIndex) {
       case 1:
-        return const Padding(
-          padding: EdgeInsets.only(top: 8),
-          child: ConnectionPage(),
-        );
+        return const ConnectionPage(managedPresentation: true);
       case 2:
         return _managedToolLauncher(
           icon: Icons.folder_copy_outlined,
           title: '文件传输',
-          description: '复用 RustDesk 原生文件传输窗口连接目标设备。',
+          description: '连接远程设备，上传或下载文件。',
           buttonText: '打开文件传输',
           fileTransfer: true,
           terminal: false,
@@ -569,7 +517,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
         return _managedToolLauncher(
           icon: Icons.terminal_rounded,
           title: '远程终端',
-          description: '复用 RustDesk 原生 Terminal 功能连接目标设备。',
+          description: '连接远程设备，使用终端执行管理操作。',
           buttonText: '打开终端',
           fileTransfer: false,
           terminal: true,
@@ -586,12 +534,8 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
   Color get _pageColor => Theme.of(context).brightness == Brightness.dark
       ? const Color(0xFF171C24)
       : const Color(0xFFF0F4F8);
-  Color get _cardColor => Theme.of(context).brightness == Brightness.dark
-      ? const Color(0xFF222933)
-      : Colors.white;
-  Color get _lineColor => Theme.of(context).brightness == Brightness.dark
-      ? const Color(0xFF36404C)
-      : const Color(0xFFDDE4ED);
+  Color get _cardColor => managedSurface(context);
+  Color get _lineColor => managedBorder(context);
   Color get _mutedColor =>
       Theme.of(context).colorScheme.onSurface.withOpacity(0.68);
   Color get _accent => MyTheme.accent;
@@ -607,25 +551,25 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
         borderRadius: BorderRadius.circular(12),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(14),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(children: [
               Container(
-                width: 34, height: 34,
+                width: 28, height: 28,
                 decoration: BoxDecoration(
                   color: _accent.withOpacity(0.10),
                   borderRadius: BorderRadius.circular(9),
                 ),
-                child: Icon(icon, size: 21, color: _accent),
+                child: Icon(icon, size: 18, color: _accent),
               ),
               const SizedBox(width: 10),
               Text(title, style: const TextStyle(
-                fontSize: 17, fontWeight: FontWeight.w600, height: 1.2)),
+                fontSize: 16, fontWeight: FontWeight.w600, height: 1.2)),
             ]),
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
             child,
           ],
         ),
@@ -636,7 +580,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
   Widget _row(String label, String value,
       {bool emphasize = false, Widget? status}) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.symmetric(vertical: 3),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -673,7 +617,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
       {bool large = false, bool rotate = false, bool compact = false}) {
     final field = Container(
       padding: const EdgeInsets.only(left: 10, right: 3),
-      constraints: const BoxConstraints(minHeight: 36),
+      constraints: const BoxConstraints(minHeight: 32),
       decoration: BoxDecoration(
         color: _accent.withOpacity(0.075),
         borderRadius: BorderRadius.circular(8),
@@ -681,11 +625,11 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
       child: Row(children: [
         Expanded(child: Text(value.isEmpty ? '—' : value,
           maxLines: 1, overflow: TextOverflow.ellipsis,
-          style: TextStyle(fontSize: large ? 22 : 14, height: 1.2,
+          style: TextStyle(fontSize: large ? 20 : 13, height: 1.2,
             fontWeight: large ? FontWeight.w700 : FontWeight.w500))),
         if (rotate) IconButton(
           tooltip: '刷新访问密码',
-          constraints: const BoxConstraints(minWidth: 32, minHeight: 34),
+          constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
           padding: const EdgeInsets.all(6),
           visualDensity: VisualDensity.compact,
           onPressed: _passwordRefreshBusy ? null : _refreshAccessPassword,
@@ -698,7 +642,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     );
     final caption = Text(label, style: TextStyle(fontSize: 13, color: _mutedColor));
     return Padding(
-      padding: const EdgeInsets.only(bottom: 7),
+      padding: const EdgeInsets.only(bottom: 5),
       child: compact
           ? Column(crossAxisAlignment: CrossAxisAlignment.start,
               children: [caption, const SizedBox(height: 3), field])
@@ -713,7 +657,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
   Widget _copyButton(String value) {
     return IconButton(
       tooltip: '复制',
-      constraints: const BoxConstraints(minWidth: 32, minHeight: 34),
+      constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
       padding: const EdgeInsets.all(6),
       visualDensity: VisualDensity.compact,
       onPressed: value.isEmpty ? null : () => _copy(value),
@@ -734,7 +678,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     final amount = Text(value, style: const TextStyle(
       fontSize: 12, fontWeight: FontWeight.w500));
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.only(bottom: 8),
       child: compact
           ? Column(children: [
               Row(children: [Expanded(child: caption), amount]),
@@ -774,7 +718,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
 
   Widget _dashboardContents(BuildContext context, double width) {
     final twoColumns = width >= 680;
-    final innerWidth = (twoColumns ? (width - 12) / 2 : width) - 32;
+    final innerWidth = (twoColumns ? (width - 12) / 2 : width) - 28;
     final compactAccess = innerWidth < 320;
     final compactMetrics = innerWidth < 285;
     final id = gFFI.serverModel.serverId.text;
@@ -804,7 +748,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     final systemCard = _card(context, '系统状态', Icons.monitor_heart_outlined,
       Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
         if (_cpuBrand.isNotEmpty) Padding(
-          padding: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.only(bottom: 8),
           child: Text(_cpuBrand, maxLines: 2, overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 12, color: _mutedColor)),
         ),
@@ -826,43 +770,14 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
         _row('局域网发现', '', status: _stateLabel(
           _lanDiscoveryEnabled == null ? '正在获取' :
           _lanDiscoveryEnabled! ? '已启用' : '已停用', _lanDiscoveryEnabled)),
-        _row('更新通道', 'Stable'),
-        Divider(color: _lineColor, height: 12),
+        Divider(color: _lineColor, height: 10),
+        _row('Stable 版本', _updates.latestVersion),
         _row('更新状态', '', status: Text(_updates.statusText,
           style: TextStyle(fontSize: 13, height: 1.35,
             color: _updates.hasError ? Theme.of(context).colorScheme.error : null,
             fontWeight: FontWeight.w500))),
-        _row('Stable 版本', _updates.latestVersion),
         _row('上次检查', _updates.lastCheck),
-        const SizedBox(height: 10),
-        Align(
-          alignment: Alignment.centerRight,
-          child: SizedBox(
-            width: 144,
-            height: 38,
-            child: FilledButton.icon(
-              style: FilledButton.styleFrom(
-                backgroundColor: _accent,
-                foregroundColor: Colors.white,
-                disabledBackgroundColor: _accent.withOpacity(0.48),
-                disabledForegroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: _updates.checking ? null : _updates.check,
-              icon: _updates.checking
-                  ? const SizedBox(
-                      width: 16, height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2, color: Colors.white),
-                    )
-                  : const Icon(Icons.system_update_alt_rounded, size: 17),
-              label: Text(_updates.checking ? '正在检查' : '检查更新',
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-            ),
-          ),
-        ),
+
       ]));
 
     Widget equalRow(Widget left, Widget right) => IntrinsicHeight(
@@ -886,6 +801,72 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     ]);
   }
 
+  Widget _managementShell() {
+    const names = ['概览', '远程连接', '文件传输', '远程终端', '局域网', '诊断'];
+    const icons = [Icons.dashboard_outlined, Icons.desktop_windows_outlined,
+      Icons.folder_outlined, Icons.terminal_rounded, Icons.lan_outlined,
+      Icons.monitor_heart_outlined];
+    return LayoutBuilder(builder: (context, constraints) {
+      final compact = constraints.maxWidth < 620;
+      return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Container(
+          width: compact ? 52 : 132,
+          decoration: BoxDecoration(color: _cardColor,
+            border: Border(right: BorderSide(color: _lineColor))),
+          child: Column(children: [
+            Expanded(child: ListView(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 10),
+              children: List.generate(names.length, (index) {
+                final selected = _tabIndex == index;
+                final color = selected ? _accent : _mutedColor;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Material(
+                    color: selected ? _accent.withOpacity(0.10) : Colors.transparent,
+                    borderRadius: BorderRadius.circular(8),
+                    child: Tooltip(message: names[index], child: InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () {
+                        _recordAdminActivity();
+                        setState(() => _tabIndex = index);
+                      },
+                      child: SizedBox(height: 38, child: Row(
+                        mainAxisAlignment: compact ? MainAxisAlignment.center : MainAxisAlignment.start,
+                        children: [
+                          if (!compact) const SizedBox(width: 10),
+                          Icon(icons[index], size: 19, color: color),
+                          if (!compact) ...[
+                            const SizedBox(width: 8),
+                            Expanded(child: Text(names[index], style: TextStyle(
+                              fontSize: 13, color: color,
+                              fontWeight: selected ? FontWeight.w600 : FontWeight.w400))),
+                          ],
+                        ],
+                      )),
+                    )),
+                  ),
+                );
+              }),
+            )),
+            if (!compact) Padding(
+              padding: const EdgeInsets.all(10),
+              child: Text('10 分钟自动锁定', textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 11, color: _mutedColor)),
+            ),
+          ]),
+        ),
+        Expanded(child: ManagedUiScope(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: Text(names[_tabIndex], style: const TextStyle(
+                fontSize: 18, fontWeight: FontWeight.w600))),
+            Expanded(child: _managedAdminContent()),
+          ]),
+        )),
+      ]);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final connectStatus = gFFI.serverModel.connectStatus;
@@ -905,7 +886,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
           child: Column(
         children: [
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
             decoration: BoxDecoration(
               color: _cardColor,
               border: Border(bottom: BorderSide(color: _lineColor)),
@@ -913,36 +894,22 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
             child: Row(
               children: [
                 Container(
-                  width: 34, height: 34,
+                  width: 32, height: 32,
                   decoration: BoxDecoration(color: MyTheme.accent, borderRadius: BorderRadius.circular(10)),
                   child: const Icon(Icons.desktop_windows_rounded, color: Colors.white, size: 21),
                 ),
                 const SizedBox(width: 12),
                 const Text('CatDesk', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
                 const Spacer(),
-                if (_adminUnlocked)
-                  PopupMenuButton<int>(
-                    tooltip: '管理功能',
-                    icon: const Icon(Icons.menu_rounded),
-                    initialValue: _tabIndex,
-                    onSelected: (value) {
-                      _recordAdminActivity();
-                      setState(() => _tabIndex = value);
-                    },
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: 0, child: Text('概览')),
-                      PopupMenuItem(value: 1, child: Text('连接')),
-                      PopupMenuItem(value: 2, child: Text('文件传输')),
-                      PopupMenuItem(value: 3, child: Text('远程终端')),
-                      PopupMenuItem(value: 4, child: Text('局域网')),
-                      PopupMenuItem(value: 5, child: Text('诊断')),
-                    ],
-                  ),
+                if (_adminUnlocked) ...[
+                  Text('管理模式', style: TextStyle(fontSize: 12, color: _mutedColor)),
+                  const SizedBox(width: 10),
+                ],
                 if (_adminUnlocked)
                   TextButton.icon(
                     onPressed: _lock,
                     icon: const Icon(Icons.lock_open_rounded, size: 19),
-                    label: const Text('锁定管理模式'),
+                    label: const Text('锁定'),
                   )
                 else
                   OutlinedButton.icon(
@@ -962,11 +929,11 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
           ),
           Expanded(
             child: _adminUnlocked
-                ? _managedAdminContent()
+                ? _managementShell()
                 : _dashboard(context),
           ),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
             decoration: BoxDecoration(
               color: _cardColor,
               border: Border(top: BorderSide(color: _lineColor)),
@@ -976,6 +943,20 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
                 connectStatus == 1 ? true : connectStatus == 0 ? null : false),
               const Spacer(),
               Text('v$_version / Build $_build', style: Theme.of(context).textTheme.bodySmall),
+              const SizedBox(width: 8),
+              SizedBox(height: 18, child: VerticalDivider(width: 1, color: _lineColor)),
+              const SizedBox(width: 8),
+              TextButton(
+                style: TextButton.styleFrom(
+                  foregroundColor: _accent,
+                  minimumSize: const Size(0, 24),
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+                ),
+                onPressed: _updates.checking ? null : _updates.check,
+                child: Text(_updates.checking ? '正在检查…' : '检查更新'),
+              ),
             ]),
           ),
         ],

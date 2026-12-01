@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:window_manager/window_manager.dart';
+import 'managed_ui_style.dart';
 
 class ManagedLanPage extends StatefulWidget {
   const ManagedLanPage({Key? key}) : super(key: key);
@@ -319,19 +320,22 @@ class _ManagedLanPageState extends State<ManagedLanPage> {
         .toList();
 
     return Card(
+      color: managedSurface(context),
+      surfaceTintColor: Colors.transparent,
       elevation: 0,
       margin: const EdgeInsets.only(bottom: 10),
       shape: RoundedRectangleBorder(
         side: BorderSide(
-          color: Theme.of(context).dividerColor.withOpacity(0.35),
+          color: managedBorder(context),
         ),
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(12),
       ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            Row(children: [
             Icon(
               peer.online ? Icons.circle : Icons.circle_outlined,
               size: 12,
@@ -340,8 +344,7 @@ class _ManagedLanPageState extends State<ManagedLanPage> {
                   : Theme.of(context).disabledColor,
             ),
             const SizedBox(width: 12),
-            SizedBox(
-              width: 190,
+            Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -358,10 +361,10 @@ class _ManagedLanPageState extends State<ManagedLanPage> {
                 ],
               ),
             ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Wrap(
-                spacing: 22,
+            ]),
+            const SizedBox(height: 12),
+            Wrap(
+                spacing: 12,
                 runSpacing: 6,
                 children: [
                   _detail('用户', peer.username.isEmpty ? '--' : peer.username),
@@ -375,10 +378,10 @@ class _ManagedLanPageState extends State<ManagedLanPage> {
                   _detail('系统', peer.platform.isEmpty ? '--' : peer.platform),
                   _detail('最后发现', _formatLastSeen(peer.lastSeen)),
                 ],
-              ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(height: 8),
             Wrap(
+              alignment: WrapAlignment.end,
               spacing: 4,
               children: [
                 IconButton(
@@ -416,7 +419,7 @@ class _ManagedLanPageState extends State<ManagedLanPage> {
 
   Widget _detail(String label, String value) {
     return SizedBox(
-      width: 170,
+      width: 180,
       child: RichText(
         overflow: TextOverflow.ellipsis,
         text: TextSpan(
@@ -444,86 +447,71 @@ class _ManagedLanPageState extends State<ManagedLanPage> {
     final visiblePeers = _peers.where(_matches).toList();
     final onlineCount = _peers.where((p) => p.online).length;
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 18, 24, 12),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _searchController,
-                  onChanged: (_) => setState(() {}),
-                  decoration: const InputDecoration(
-                    prefixIcon: Icon(Icons.search_rounded),
-                    labelText: '搜索局域网设备',
-                    hintText: '设备名 / 用户名 / IP / RustDesk ID',
-                    border: OutlineInputBorder(),
-                    isDense: true,
+    return CustomScrollView(
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+          sliver: SliverToBoxAdapter(child: Container(
+            decoration: managedCardDecoration(context),
+            padding: const EdgeInsets.all(14),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              TextField(
+                controller: _searchController,
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(
+                  prefixIcon: Icon(Icons.search_rounded, size: 19),
+                  hintText: '搜索设备名 / 用户名 / IP / ID',
+                  border: OutlineInputBorder(), isDense: true),
+              ),
+              const SizedBox(height: 12),
+              Wrap(spacing: 10, runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center, children: [
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'all', label: Text('全部')),
+                      ButtonSegment(value: 'online', label: Text('在线')),
+                      ButtonSegment(value: 'offline', label: Text('离线')),
+                    ],
+                    selected: {_statusFilter},
+                    showSelectedIcon: false,
+                    onSelectionChanged: (v) => setState(() => _statusFilter = v.first),
                   ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'all', label: Text('全部')),
-                  ButtonSegment(value: 'online', label: Text('在线')),
-                  ButtonSegment(value: 'offline', label: Text('离线')),
-                ],
-                selected: {_statusFilter},
-                showSelectedIcon: false,
-                onSelectionChanged: (v) =>
-                    setState(() => _statusFilter = v.first),
-              ),
-              const SizedBox(width: 12),
-              FilledButton.icon(
-                onPressed: _scanning ? null : _scan,
-                icon: _scanning
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.radar_rounded, size: 18),
-                label: Text(_scanning ? '扫描中' : '立即扫描'),
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 0, 24, 10),
-          child: Row(
-            children: [
-              Text('发现 ${_peers.length} 台 · 在线 $onlineCount 台'),
-              const SizedBox(width: 16),
-              Text(
-                '上次扫描：$_lastScanText',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-              const Spacer(),
-              const Icon(Icons.radar_rounded, size: 16),
-              const SizedBox(width: 5),
-              const Text('局域网发现：已启用 · 设备可互相发现'),
-              const SizedBox(width: 12),
-              const Text('连接：IP 直连 21118'),
-              const SizedBox(width: 12),
-              const Text('自动刷新：60 秒'),
-            ],
-          ),
-        ),
-        Expanded(
-          child: visiblePeers.isEmpty
-              ? Center(
-                  child: Text(
-                    _scanning ? '正在发现局域网设备…' : '没有符合条件的局域网设备',
+                  FilledButton.icon(
+                    onPressed: _scanning ? null : _scan,
+                    icon: _scanning
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.radar_rounded, size: 17),
+                    label: Text(_scanning ? '扫描中' : '立即扫描'),
                   ),
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-                  itemCount: visiblePeers.length,
-                  itemBuilder: (_, index) => _peerCard(visiblePeers[index]),
-                ),
+                ]),
+              const SizedBox(height: 12),
+              Wrap(spacing: 12, runSpacing: 4, children: [
+                Text('发现 ${_peers.length} 台 · 在线 $onlineCount 台'),
+                Text('上次扫描：$_lastScanText', style: Theme.of(context).textTheme.bodySmall),
+                Text('IP 直连 21118 · 自动刷新 60 秒', style: Theme.of(context).textTheme.bodySmall),
+              ]),
+            ]),
+          )),
         ),
+        if (visiblePeers.isEmpty)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            sliver: SliverToBoxAdapter(child: Container(
+              decoration: managedCardDecoration(context),
+              height: 170,
+              child: managedEmptyState(context, Icons.lan_outlined,
+                _scanning ? '正在发现局域网设备…' : '没有符合条件的局域网设备',
+                _scanning ? '' : '请调整筛选条件或重新扫描'),
+            )),
+          )
+        else
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            sliver: SliverList(delegate: SliverChildBuilderDelegate(
+              (_, index) => _peerCard(visiblePeers[index]),
+              childCount: visiblePeers.length,
+            )),
+          ),
       ],
     );
   }

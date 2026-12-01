@@ -42,7 +42,7 @@ class ManagedUpdateController extends ChangeNotifier {
     // The running build is authoritative; do not announce that same build again.
     if (availableBuild != null && availableBuild! <= currentBuild &&
         result != 'check-failed') {
-      return '已是最新版本';
+      return availableBuild! < currentBuild ? '无需更新' : '已是最新版本';
     }
     switch (result) {
       case 'checked':
