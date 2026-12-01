@@ -2019,6 +2019,69 @@ Future<Offset?> _adjustRestoreMainWindowOffset(
   }
 }
 
+/// CatDesk's Windows main window has a fixed logical size. Use the
+/// selected monitor's physical work area so high-DPI and small screens
+/// can still fit it; restore position only, never an old size/maximized state.
+const Size kCatDeskMainWindowSize = Size(1000, 660);
+
+Future<void> configureCatDeskMainWindow() async {
+  try {
+    if (await windowManager.isMaximized()) {
+      await windowManager.unmaximize();
+    }
+    final screens = await window_size.getScreenList();
+    if (screens.isEmpty) {
+      await windowManager.setSize(kCatDeskMainWindowSize);
+      await windowManager.center();
+    } else {
+      final saved = LastWindowPosition.loadFromString(
+          bind.getLocalFlutterOption(k: windowFramePrefix + WindowType.Main.name));
+      final savedPosition = saved?.offsetWidth != null && saved?.offsetHeight != null
+          ? Offset(saved!.offsetWidth!, saved.offsetHeight!)
+          : null;
+      final current = await windowManager.getBounds(ignoreDevicePixelRatio: true);
+      var screen = screens.firstWhere(
+        (s) => s.frame.contains(current.center),
+        orElse: () => screens.first,
+      );
+      if (savedPosition != null) {
+        for (final candidate in screens) {
+          if (candidate.visibleFrame.contains(savedPosition)) {
+            screen = candidate;
+            break;
+          }
+        }
+      }
+      final area = screen.visibleFrame;
+      if (area.width <= 0 || area.height <= 0) {
+        await windowManager.setSize(kCatDeskMainWindowSize);
+        await windowManager.center();
+      } else {
+        final scale = screen.scaleFactor > 0 ? screen.scaleFactor : 1.0;
+        final width = (kCatDeskMainWindowSize.width * scale)
+            .clamp(1.0, area.width).toDouble();
+        final height = (kCatDeskMainWindowSize.height * scale)
+            .clamp(1.0, area.height).toDouble();
+        final position = savedPosition != null && area.contains(savedPosition)
+            ? savedPosition
+            : Offset(area.left + (area.width - width) / 2,
+                area.top + (area.height - height) / 2);
+        final x = position.dx.clamp(area.left, area.right - width).toDouble();
+        final y = position.dy.clamp(area.top, area.bottom - height).toDouble();
+        await windowManager.setBounds(Rect.fromLTWH(x, y, width, height),
+            ignoreDevicePixelRatio: true);
+      }
+    }
+  } catch (e) {
+    debugPrint('Unable to restore CatDesk fixed window: $e');
+    await windowManager.setSize(kCatDeskMainWindowSize);
+    await windowManager.center();
+  }
+  // Do not constrain the remote-desktop/file-transfer subwindows.
+  await windowManager.setResizable(false);
+  await windowManager.setMaximizable(false);
+}
+
 /// Restore window position and size on start
 /// Note that windowId must be provided if it's subwindow
 //

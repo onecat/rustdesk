@@ -832,39 +832,37 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
           style: TextStyle(fontSize: 13, height: 1.35,
             color: _updates.hasError ? Theme.of(context).colorScheme.error : null,
             fontWeight: FontWeight.w500))),
-        _row('最新版本', _updates.latestVersion),
+        _row('Stable 版本', _updates.latestVersion),
         _row('上次检查', _updates.lastCheck),
-        const SizedBox(height: 6),
-        Row(children: [
-          Expanded(child: OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              foregroundColor: _accent,
-              side: BorderSide(color: _accent.withOpacity(0.35)),
-              minimumSize: const Size(0, 34),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        const SizedBox(height: 10),
+        Align(
+          alignment: Alignment.centerRight,
+          child: SizedBox(
+            width: 144,
+            height: 38,
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: _accent,
+                foregroundColor: Colors.white,
+                disabledBackgroundColor: _accent.withOpacity(0.48),
+                disabledForegroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: _updates.checking ? null : _updates.check,
+              icon: _updates.checking
+                  ? const SizedBox(
+                      width: 16, height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Icon(Icons.system_update_alt_rounded, size: 17),
+              label: Text(_updates.checking ? '正在检查' : '检查更新',
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
             ),
-            onPressed: _updates.checking ? null : _updates.check,
-            icon: _updates.checking
-              ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
-              : const Icon(Icons.system_update_alt_rounded, size: 16),
-            label: Text(_updates.checking ? '正在检查' : '检查更新'),
-          )),
-          const SizedBox(width: 8),
-          IconButton(
-            tooltip: '刷新状态',
-            constraints: const BoxConstraints(minHeight: 34, minWidth: 34),
-            padding: const EdgeInsets.all(6),
-            color: _mutedColor,
-            onPressed: () {
-              _refreshIp();
-              _refreshSystemInfo();
-              _refreshRuntime();
-            },
-            icon: const Icon(Icons.refresh_rounded, size: 19),
           ),
-        ]),
+        ),
       ]));
 
     Widget equalRow(Widget left, Widget right) => IntrinsicHeight(
