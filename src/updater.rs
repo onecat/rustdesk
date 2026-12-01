@@ -138,6 +138,7 @@ struct ManagedUpdateState<'a> {
     current_build: u64,
     channel: &'a str,
     last_check_unix: u64,
+    last_check_unix_ms: u64,
     available_version: Option<&'a str>,
     available_build: Option<u64>,
     downloaded: bool,
@@ -638,24 +639,48 @@ fn managed_update_dir() -> PathBuf {
     base.join("RustDesk").join("managed-update")
 }
 
+// Display state only: remember this process's actual result even if the
+// ordinary Windows user cannot write the shared ProgramData state file.
+#[cfg(target_os = "windows")]
+lazy_static::lazy_static! {
+    static ref MANAGED_LAST_UI_STATE: Mutex<Option<serde_json::Value>> = Mutex::new(None);
+}
+
+#[cfg(target_os = "windows")]
+fn managed_state_time(state: &serde_json::Value) -> u64 {
+    state["last_check_unix_ms"].as_u64().unwrap_or_else(|| {
+        state["last_check_unix"].as_u64().unwrap_or_default().saturating_mul(1000)
+    })
+}
+
 #[cfg(target_os = "windows")]
 pub fn managed_update_state_json() -> String {
     let path = managed_update_dir().join("state.json");
-    fs::read_to_string(path).unwrap_or_else(|_| {
-        serde_json::json!({
-            "current_version": crate::managed_config::MANAGED_VERSION,
-            "current_build": crate::managed_config::MANAGED_BUILD,
-            "channel": crate::managed_config::managed_update_channel(),
+    let disk = fs::read_to_string(path).ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .filter(|s| s.is_object());
+    let memory = MANAGED_LAST_UI_STATE.lock().ok().and_then(|s| s.clone());
+    let mut state = match (disk, memory) {
+        (Some(d), Some(m)) => if managed_state_time(&m) >= managed_state_time(&d) { m } else { d },
+        (Some(d), None) => d,
+        (None, Some(m)) => m,
+        (None, None) => serde_json::json!({
             "last_check_unix": 0,
+            "last_check_unix_ms": 0,
             "available_version": serde_json::Value::Null,
             "available_build": serde_json::Value::Null,
             "downloaded": false,
             "source": serde_json::Value::Null,
             "last_result": "not-checked",
             "last_error": serde_json::Value::Null,
-        })
-        .to_string()
-    })
+        }),
+    };
+    // A persisted result from a previous installation must not misreport the
+    // running binary's identity.
+    state["current_version"] = serde_json::json!(crate::managed_config::MANAGED_VERSION);
+    state["current_build"] = serde_json::json!(crate::managed_config::MANAGED_BUILD);
+    state["channel"] = serde_json::json!(crate::managed_config::managed_update_channel());
+    state.to_string()
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -928,19 +953,14 @@ fn write_managed_state_with_error(
     error: Option<&str>,
 ) {
     let dir = managed_update_dir();
-    if let Err(e) = fs::create_dir_all(&dir) {
-        log::warn!("Failed to create managed update state directory: {}", e);
-        return;
-    }
     let channel = crate::managed_config::managed_update_channel();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let state = ManagedUpdateState {
         current_version: crate::managed_config::MANAGED_VERSION,
         current_build: crate::managed_config::MANAGED_BUILD,
         channel: &channel,
-        last_check_unix: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or_default(),
+        last_check_unix: now.as_secs(),
+        last_check_unix_ms: now.as_millis().min(u64::MAX as u128) as u64,
         available_version: payload.map(|p| p.version.as_str()),
         available_build: payload.map(|p| p.build),
         downloaded,
@@ -948,6 +968,15 @@ fn write_managed_state_with_error(
         last_result: result,
         last_error: error,
     };
+    if let Ok(value) = serde_json::to_value(&state) {
+        if let Ok(mut cached) = MANAGED_LAST_UI_STATE.lock() {
+            *cached = Some(value);
+        }
+    }
+    if let Err(e) = fs::create_dir_all(&dir) {
+        log::warn!("Failed to create managed update state directory: {}", e);
+        return;
+    }
     match serde_json::to_vec_pretty(&state) {
         Ok(bytes) => {
             if let Err(e) = fs::write(dir.join("state.json"), bytes) {

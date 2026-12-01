@@ -9,6 +9,7 @@ import 'package:flutter_hbb/desktop/pages/connection_page.dart';
 import 'package:flutter_hbb/desktop/managed/managed_diagnostics_page.dart';
 import 'package:flutter_hbb/desktop/managed/managed_lan_page.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'managed_update_controller.dart';
 import 'package:window_manager/window_manager.dart';
 
 class ManagedDashboardPage extends StatefulWidget {
@@ -32,6 +33,10 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
   bool _adminUnlocked = false;
   int _tabIndex = 0;
   bool _passwordRefreshBusy = false;
+  final _updates = ManagedUpdateController();
+  bool? _serviceRunning;
+  bool? _lanDiscoveryEnabled;
+  bool _runtimeRefreshBusy = false;
 
   String _version = '';
   String _build = '';
@@ -58,14 +63,42 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     _loadStaticInfo();
     _refreshIp();
     _refreshSystemInfo();
-    _systemTimer =
-        Timer.periodic(const Duration(seconds: 10), (_) => _refreshSystemInfo());
+    _updates.addListener(_onUpdateState);
+    _refreshRuntime();
+    _systemTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      _refreshSystemInfo();
+      _refreshRuntime();
+    });
     _ipTimer = Timer.periodic(const Duration(seconds: 10), (_) => _refreshIp());
     _securityTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_adminUnlocked && bind.mainIsWindowsSessionLocked()) {
         _lock();
       }
     });
+  }
+
+  void _onUpdateState() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _refreshRuntime() async {
+    if (_runtimeRefreshBusy || !mounted) return;
+    _runtimeRefreshBusy = true;
+    try {
+      if (!await _shouldRefresh() || !mounted) return;
+      final service = await bind.mainGetCommon(key: 'managed-service-running');
+      final lan = await bind.mainGetOption(key: 'enable-lan-discovery');
+      if (!mounted) return;
+      setState(() {
+        _serviceRunning = service == 'true' ? true : service == 'false' ? false : null;
+        _lanDiscoveryEnabled = lan == 'Y' ? true : lan == 'N' ? false : null;
+      });
+      await _updates.load();
+    } catch (e) {
+      debugPrint('Failed to refresh CatDesk runtime state: $e');
+    } finally {
+      _runtimeRefreshBusy = false;
+    }
   }
 
   void _onServerModelChanged() {
@@ -83,6 +116,8 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     _adminLockTimer?.cancel();
     _securityTimer?.cancel();
     _managedTargetController.dispose();
+    _updates.removeListener(_onUpdateState);
+    _updates.dispose();
     super.dispose();
   }
 
@@ -92,6 +127,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     if (state == AppLifecycleState.resumed) {
       _refreshIp();
       _refreshSystemInfo();
+      _refreshRuntime();
     }
   }
 
@@ -541,367 +577,315 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
       case 4:
         return const ManagedLanPage();
       case 5:
-        return const ManagedDiagnosticsPage();
+        return ManagedDiagnosticsPage(updateController: _updates);
       default:
         return _dashboard(context);
     }
   }
 
-  Widget _statusDot(bool ok, String okText, String badText) {
-    final color = ok ? const Color(0xFF2E9B65) : const Color(0xFFD9534F);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(Icons.circle, size: 10, color: color),
-        const SizedBox(width: 7),
-        Text(ok ? okText : badText),
-      ],
-    );
-  }
+  Color get _pageColor => Theme.of(context).brightness == Brightness.dark
+      ? const Color(0xFF171C24)
+      : const Color(0xFFF0F4F8);
+  Color get _cardColor => Theme.of(context).brightness == Brightness.dark
+      ? const Color(0xFF222933)
+      : Colors.white;
+  Color get _lineColor => Theme.of(context).brightness == Brightness.dark
+      ? const Color(0xFF36404C)
+      : const Color(0xFFDDE4ED);
+  Color get _mutedColor =>
+      Theme.of(context).colorScheme.onSurface.withOpacity(0.68);
+  Color get _accent => MyTheme.accent;
 
   Widget _card(BuildContext context, String title, IconData icon, Widget child) {
-    return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 224),
-      child: Card(
-        elevation: 0,
-        margin: EdgeInsets.zero,
-        shape: RoundedRectangleBorder(
-          side:
-              BorderSide(color: Theme.of(context).dividerColor.withOpacity(0.35)),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 42,
-                    height: 42,
-                    decoration: BoxDecoration(
-                      color: MyTheme.accent.withOpacity(0.11),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Icon(icon, size: 24, color: MyTheme.accent),
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    title,
-                    style: const TextStyle(
-                      fontSize: 19,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
+    return Card(
+      color: _cardColor,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        side: BorderSide(color: _lineColor),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              Container(
+                width: 34, height: 34,
+                decoration: BoxDecoration(
+                  color: _accent.withOpacity(0.10),
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Icon(icon, size: 21, color: _accent),
               ),
-              const SizedBox(height: 16),
-              child,
-            ],
-          ),
+              const SizedBox(width: 10),
+              Text(title, style: const TextStyle(
+                fontSize: 17, fontWeight: FontWeight.w600, height: 1.2)),
+            ]),
+            const SizedBox(height: 12),
+            child,
+          ],
         ),
       ),
     );
   }
 
   Widget _row(String label, String value,
-      {Widget? trailing, bool emphasize = false}) {
+      {bool emphasize = false, Widget? status}) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
+      padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: 112,
-            child: Text(
-              label,
-              style: TextStyle(
-                color: Theme.of(context)
-                    .textTheme
-                    .bodyMedium
-                    ?.color
-                    ?.withOpacity(0.62),
-              ),
-            ),
-          ),
-          Expanded(
-            child: SelectableText(
-              value.isEmpty ? '--' : value,
-              maxLines: 2,
-              style: TextStyle(
-                fontSize: emphasize ? 17 : 14,
-                fontWeight: emphasize ? FontWeight.w600 : FontWeight.w400,
-              ),
-            ),
-          ),
-          if (trailing != null) trailing,
+          SizedBox(width: 92, child: Text(label, style: TextStyle(
+            fontSize: 13, height: 1.35, color: _mutedColor))),
+          const SizedBox(width: 8),
+          Expanded(child: status ?? Text(value.isEmpty ? '—' : value,
+            style: TextStyle(fontSize: 13, height: 1.35,
+              fontWeight: emphasize ? FontWeight.w600 : FontWeight.w400),
+            softWrap: true)),
         ],
       ),
     );
   }
 
+  Widget _stateLabel(String value, bool? ok) {
+    final color = ok == true
+        ? (Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF63D39B) : const Color(0xFF168653))
+        : ok == false ? Theme.of(context).colorScheme.error : _mutedColor;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Icon(Icons.circle, color: color, size: 8),
+        const SizedBox(width: 6),
+        Flexible(child: Text(value, style: TextStyle(
+          fontSize: 13, height: 1.35, fontWeight: FontWeight.w500, color: color))),
+      ],
+    );
+  }
+
   Widget _accessField(String label, String value,
-      {bool large = false, bool rotate = false}) {
-    final color = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Row(
-        children: [
-          SizedBox(width: 92, child: Text(label)),
-          Expanded(
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-              decoration: BoxDecoration(
-                color: color.primary.withOpacity(0.08),
-                borderRadius: BorderRadius.circular(9),
-              ),
-              child: Row(children: [
-                Expanded(child: SelectableText(value.isEmpty ? '--' : value,
-                  maxLines: 1,
-                  style: TextStyle(fontSize: large ? 20 : 16,
-                    fontWeight: large ? FontWeight.w700 : FontWeight.w500))),
-                if (rotate) IconButton(
-                  tooltip: '刷新访问密码',
-                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                  padding: const EdgeInsets.all(6),
-                  onPressed: _passwordRefreshBusy ? null : _refreshAccessPassword,
-                  icon: _passwordRefreshBusy
-                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.refresh_rounded, size: 20),
-                ),
-                _copyButton(value),
-              ]),
-            ),
-          ),
-        ],
+      {bool large = false, bool rotate = false, bool compact = false}) {
+    final field = Container(
+      padding: const EdgeInsets.only(left: 10, right: 3),
+      constraints: const BoxConstraints(minHeight: 36),
+      decoration: BoxDecoration(
+        color: _accent.withOpacity(0.075),
+        borderRadius: BorderRadius.circular(8),
       ),
+      child: Row(children: [
+        Expanded(child: Text(value.isEmpty ? '—' : value,
+          maxLines: 1, overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: large ? 22 : 14, height: 1.2,
+            fontWeight: large ? FontWeight.w700 : FontWeight.w500))),
+        if (rotate) IconButton(
+          tooltip: '刷新访问密码',
+          constraints: const BoxConstraints(minWidth: 32, minHeight: 34),
+          padding: const EdgeInsets.all(6),
+          visualDensity: VisualDensity.compact,
+          onPressed: _passwordRefreshBusy ? null : _refreshAccessPassword,
+          icon: _passwordRefreshBusy
+            ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
+            : Icon(Icons.refresh_rounded, size: 17, color: _mutedColor),
+        ),
+        _copyButton(value),
+      ]),
+    );
+    final caption = Text(label, style: TextStyle(fontSize: 13, color: _mutedColor));
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 7),
+      child: compact
+          ? Column(crossAxisAlignment: CrossAxisAlignment.start,
+              children: [caption, const SizedBox(height: 3), field])
+          : Row(children: [
+              SizedBox(width: 82, child: caption),
+              const SizedBox(width: 6),
+              Expanded(child: field),
+            ]),
     );
   }
 
   Widget _copyButton(String value) {
     return IconButton(
       tooltip: '复制',
+      constraints: const BoxConstraints(minWidth: 32, minHeight: 34),
+      padding: const EdgeInsets.all(6),
       visualDensity: VisualDensity.compact,
       onPressed: value.isEmpty ? null : () => _copy(value),
-      icon: const Icon(Icons.copy_rounded, size: 18),
+      icon: const Icon(Icons.copy_rounded, size: 16),
+      color: _mutedColor,
     );
   }
 
-  Widget _metric(String label, String value, double percent) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 13),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Expanded(child: Text(label)),
-              Text(value, style: const TextStyle(fontWeight: FontWeight.w600)),
-            ],
-          ),
-          const SizedBox(height: 6),
-          LinearProgressIndicator(
-            value: (percent / 100).clamp(0, 1),
-            minHeight: 6,
-            borderRadius: BorderRadius.circular(5),
-          ),
-        ],
-      ),
+  Widget _metric(String label, String value, double percent, {bool compact = false}) {
+    final bar = LinearProgressIndicator(
+      value: (percent / 100).clamp(0.0, 1.0).toDouble(),
+      color: _accent,
+      backgroundColor: _accent.withOpacity(0.12),
+      minHeight: 6,
+      borderRadius: BorderRadius.circular(5),
     );
+    final caption = Text(label, style: TextStyle(fontSize: 13, color: _mutedColor));
+    final amount = Text(value, style: const TextStyle(
+      fontSize: 12, fontWeight: FontWeight.w500));
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: compact
+          ? Column(children: [
+              Row(children: [Expanded(child: caption), amount]),
+              const SizedBox(height: 5), bar,
+            ])
+          : Row(children: [
+              SizedBox(width: 58, child: caption),
+              Expanded(child: bar),
+              const SizedBox(width: 8),
+              SizedBox(width: 120, child: Align(alignment: Alignment.centerRight, child: amount)),
+            ]),
+    );
+  }
+
+  List<String> _windowsDetails() {
+    // The native formatter yields ProductName [DisplayVersion] [(Build n.ubr)].
+    // Preserve the edition (including LTSC/year) and only split known suffixes.
+    var name = _windowsVersion.trim();
+    final build = RegExp(r'\s*\(Build\s+([^)]+)\)\s*$').firstMatch(name);
+    final buildText = build?.group(1) ?? '';
+    if (build != null) name = name.substring(0, build.start).trim();
+    final release = RegExp(r'\s+(\d{2}H[12]|\d{4})$').firstMatch(name);
+    // A four-digit Windows Server/LTSC product year is not a release suffix.
+    final releaseText = release != null && release.group(1)!.contains('H')
+        ? release.group(1)! : '';
+    if (releaseText.isNotEmpty) name = name.substring(0, release!.start).trim();
+    return [name, [releaseText, buildText].where((v) => v.isNotEmpty).join(' · ')];
   }
 
   Widget _dashboard(BuildContext context) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: LayoutBuilder(builder: (context, constraints) =>
+          _dashboardContents(context, constraints.maxWidth)),
+    );
+  }
+
+  Widget _dashboardContents(BuildContext context, double width) {
+    final twoColumns = width >= 680;
+    final innerWidth = (twoColumns ? (width - 12) / 2 : width) - 32;
+    final compactAccess = innerWidth < 320;
+    final compactMetrics = innerWidth < 285;
     final id = gFFI.serverModel.serverId.text;
     final accessPassword = gFFI.serverModel.actualTemporaryPassword;
     final endpoint = _ip.isEmpty ? '' : '$_ip:21118';
     final connectStatus = gFFI.serverModel.connectStatus;
     final memoryPercent = _percent(_memoryUsedBytes, _memoryTotalBytes);
-    final diskUsed =
-        _diskTotalBytes > 0 ? _diskTotalBytes - _diskAvailableBytes : 0;
+    final diskUsed = _diskTotalBytes > 0 ? _diskTotalBytes - _diskAvailableBytes : 0;
     final diskPercent = _percent(diskUsed, _diskTotalBytes);
+    final windows = _windowsDetails();
 
-    final deviceCard = _card(
-      context,
-      '设备信息',
-      Icons.computer_rounded,
-      Column(
-        children: [
-          _row('计算机名', _computerName, emphasize: true),
-          _row('用户名', _userName),
-          _row('Windows', _windowsVersion),
-          _row('CatDesk 版本', _version),
-          _row('Build', _build),
-        ],
-      ),
-    );
+    final remoteCard = _card(context, '远程访问', Icons.security_rounded,
+      Column(mainAxisSize: MainAxisSize.min, children: [
+        _accessField('CatDesk ID', id, large: true, compact: compactAccess),
+        _accessField('访问密码', accessPassword, large: true, rotate: true, compact: compactAccess),
+        _accessField('IP 地址', endpoint, compact: compactAccess),
+      ]));
 
-    final remoteCard = _card(
-      context,
-      '远程访问',
-      Icons.security_rounded,
-      Column(
-        children: [
-          _accessField('CatDesk ID', id, large: true),
-          _accessField('访问密码', accessPassword, large: true, rotate: true),
-          _accessField('IP 地址', endpoint),
-        ],
-      ),
-    );
+    final deviceCard = _card(context, '设备信息', Icons.computer_rounded,
+      Column(mainAxisSize: MainAxisSize.min, children: [
+        _row('计算机名', _computerName, emphasize: true),
+        _row('用户名', _userName),
+        _row('操作系统', windows[0]),
+        if (windows[1].isNotEmpty) _row('系统版本', windows[1]),
+      ]));
 
-    final systemCard = _card(
-      context,
-      '系统状态',
-      Icons.monitor_heart_outlined,
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (_cpuBrand.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Text(
-                _cpuBrand,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: Theme.of(context)
-                      .textTheme
-                      .bodySmall
-                      ?.color
-                      ?.withOpacity(0.7),
-                ),
-              ),
-            ),
-          _metric('CPU', _cpuUsage.toStringAsFixed(0) + '%', _cpuUsage),
-          _metric(
-            '内存',
-            _formatMemory(_memoryUsedBytes) +
-                ' / ' +
-                _formatMemory(_memoryTotalBytes),
-            memoryPercent,
-          ),
-          _metric(
-            '系统盘',
-            _diskTotalBytes <= 0
-                ? '--'
-                : _formatBytes(diskUsed) +
-                    ' / ' +
-                    _formatBytes(_diskTotalBytes),
-            diskPercent,
-          ),
-          _row('运行时间', _formatUptime(_uptimeSeconds)),
-        ],
-      ),
-    );
-
-    final runtimeCard = _card(
-      context,
-      '运行状态',
-      Icons.health_and_safety_outlined,
-      Column(
-        children: [
-          _row(
-            'CatDesk 服务',
-            '',
-            trailing: _statusDot(
-              bind.mainGetOptionSync(key: 'stop-service') != 'Y',
-              '正常运行',
-              '服务停止',
-            ),
-          ),
-          _row(
-            '服务器连接',
-            '',
-            trailing: _statusDot(
-              connectStatus == 1,
-              '已连接',
-              connectStatus == 0 ? '连接中' : '连接异常',
-            ),
-          ),
-          _row(
-            '更新通道',
-            'Stable' + (_version.isEmpty ? '' : ' / ' + _version),
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              OutlinedButton.icon(
-                onPressed: id.isEmpty ? null : () => _copy(id),
-                icon: const Icon(Icons.badge_outlined, size: 18),
-                label: const Text('复制 ID'),
-              ),
-              OutlinedButton.icon(
-                onPressed: endpoint.isEmpty ? null : () => _copy(endpoint),
-                icon: const Icon(Icons.lan_outlined, size: 18),
-                label: const Text('复制 IP'),
-              ),
-              OutlinedButton.icon(
-                onPressed: () {
-                  if (_adminUnlocked) {
-                    _recordAdminActivity();
-                    setState(() => _tabIndex = 5);
-                  } else {
-                    _unlock(initialTab: 5);
-                  }
-                },
-                icon: const Icon(Icons.system_update_alt_rounded, size: 17),
-                label: const Text('检查更新'),
-              ),
-              IconButton(
-                tooltip: '刷新状态',
-                onPressed: () {
-                  _refreshIp();
-                  _refreshSystemInfo();
-                },
-                icon: const Icon(Icons.refresh_rounded),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-
-    Widget equalRow(Widget left, Widget right) {
-      return IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(child: left),
-            const SizedBox(width: 16),
-            Expanded(child: right),
-          ],
+    final systemCard = _card(context, '系统状态', Icons.monitor_heart_outlined,
+      Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (_cpuBrand.isNotEmpty) Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Text(_cpuBrand, maxLines: 2, overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, color: _mutedColor)),
         ),
-      );
-    }
+        _metric('CPU', '${_cpuUsage.toStringAsFixed(0)}%', _cpuUsage, compact: compactMetrics),
+        _metric('内存', '${_formatMemory(_memoryUsedBytes)} / ${_formatMemory(_memoryTotalBytes)}', memoryPercent, compact: compactMetrics),
+        _metric('系统盘', _diskTotalBytes <= 0 ? '—' :
+          '${_formatBytes(diskUsed)} / ${_formatBytes(_diskTotalBytes)}', diskPercent, compact: compactMetrics),
+        _row('运行时间', _formatUptime(_uptimeSeconds)),
+      ]));
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(24),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          if (constraints.maxWidth >= 740) {
-            return Column(
-              children: [
-                equalRow(remoteCard, deviceCard),
-                const SizedBox(height: 16),
-                equalRow(systemCard, runtimeCard),
-              ],
-            );
-          }
-          return Column(
-            children: [
-              remoteCard,
-              const SizedBox(height: 16),
-              deviceCard,
-              const SizedBox(height: 16),
-              systemCard,
-              const SizedBox(height: 16),
-              runtimeCard,
-            ],
-          );
-        },
-      ),
-    );
+    final runtimeCard = _card(context, '运行状态', Icons.health_and_safety_outlined,
+      Column(mainAxisSize: MainAxisSize.min, children: [
+        _row('CatDesk 服务', '', status: _stateLabel(
+          _serviceRunning == null ? '正在获取' :
+          _serviceRunning! ? '正常运行' : '未运行', _serviceRunning)),
+        _row('服务器连接', '', status: _stateLabel(
+          connectStatus == 1 ? '已连接' : connectStatus == 0 ? '连接中' : '连接异常',
+          connectStatus == 1 ? true : connectStatus == 0 ? null : false)),
+        _row('局域网发现', '', status: _stateLabel(
+          _lanDiscoveryEnabled == null ? '正在获取' :
+          _lanDiscoveryEnabled! ? '已启用' : '已停用', _lanDiscoveryEnabled)),
+        _row('更新通道', 'Stable'),
+        Divider(color: _lineColor, height: 12),
+        _row('更新状态', '', status: Text(_updates.statusText,
+          style: TextStyle(fontSize: 13, height: 1.35,
+            color: _updates.hasError ? Theme.of(context).colorScheme.error : null,
+            fontWeight: FontWeight.w500))),
+        _row('最新版本', _updates.latestVersion),
+        _row('上次检查', _updates.lastCheck),
+        const SizedBox(height: 6),
+        Row(children: [
+          Expanded(child: OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: _accent,
+              side: BorderSide(color: _accent.withOpacity(0.35)),
+              minimumSize: const Size(0, 34),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: _updates.checking ? null : _updates.check,
+            icon: _updates.checking
+              ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.system_update_alt_rounded, size: 16),
+            label: Text(_updates.checking ? '正在检查' : '检查更新'),
+          )),
+          const SizedBox(width: 8),
+          IconButton(
+            tooltip: '刷新状态',
+            constraints: const BoxConstraints(minHeight: 34, minWidth: 34),
+            padding: const EdgeInsets.all(6),
+            color: _mutedColor,
+            onPressed: () {
+              _refreshIp();
+              _refreshSystemInfo();
+              _refreshRuntime();
+            },
+            icon: const Icon(Icons.refresh_rounded, size: 19),
+          ),
+        ]),
+      ]));
+
+    Widget equalRow(Widget left, Widget right) => IntrinsicHeight(
+      child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Expanded(child: left),
+        const SizedBox(width: 12),
+        Expanded(child: right),
+      ]));
+
+    if (twoColumns) {
+      return Column(children: [
+        equalRow(remoteCard, deviceCard),
+        const SizedBox(height: 12),
+        equalRow(systemCard, runtimeCard),
+      ]);
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      remoteCard, const SizedBox(height: 12),
+      deviceCard, const SizedBox(height: 12),
+      systemCard, const SizedBox(height: 12), runtimeCard,
+    ]);
   }
 
   @override
@@ -919,28 +903,24 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
         onPointerMove: (_) => _recordAdminActivity(),
         onPointerSignal: (_) => _recordAdminActivity(),
         child: Container(
-          color: Theme.of(context).scaffoldBackgroundColor,
+          color: _pageColor,
           child: Column(
         children: [
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
             decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.background,
-              border: Border(
-                bottom: BorderSide(
-                  color: Theme.of(context).dividerColor.withOpacity(0.35),
-                ),
-              ),
+              color: _cardColor,
+              border: Border(bottom: BorderSide(color: _lineColor)),
             ),
             child: Row(
               children: [
                 Container(
-                  width: 42, height: 42,
+                  width: 34, height: 34,
                   decoration: BoxDecoration(color: MyTheme.accent, borderRadius: BorderRadius.circular(10)),
-                  child: const Icon(Icons.desktop_windows_rounded, color: Colors.white, size: 25),
+                  child: const Icon(Icons.desktop_windows_rounded, color: Colors.white, size: 21),
                 ),
                 const SizedBox(width: 12),
-                const Text('CatDesk', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
+                const Text('CatDesk', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
                 const Spacer(),
                 if (_adminUnlocked)
                   PopupMenuButton<int>(
@@ -964,10 +944,17 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
                   TextButton.icon(
                     onPressed: _lock,
                     icon: const Icon(Icons.lock_open_rounded, size: 19),
-                    label: const Text('管理模式 · 10分钟自动锁定'),
+                    label: const Text('锁定管理模式'),
                   )
                 else
                   OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: _accent,
+                      side: BorderSide(color: _accent.withOpacity(0.35)),
+                      minimumSize: const Size(0, 34),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
                     onPressed: () => _unlock(),
                     icon: const Icon(Icons.lock_rounded, size: 18),
                     label: const Text('管理模式'),
@@ -981,13 +968,14 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
                 : _dashboard(context),
           ),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
             decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.background,
-              border: Border(top: BorderSide(color: Theme.of(context).dividerColor.withOpacity(0.35))),
+              color: _cardColor,
+              border: Border(top: BorderSide(color: _lineColor)),
             ),
             child: Row(children: [
-              _statusDot(connectStatus == 1, '已连接服务器', connectStatus == 0 ? '连接中' : '网络异常'),
+              _stateLabel(connectStatus == 1 ? '已连接服务器' : connectStatus == 0 ? '连接中' : '网络异常',
+                connectStatus == 1 ? true : connectStatus == 0 ? null : false),
               const Spacer(),
               Text('v$_version / Build $_build', style: Theme.of(context).textTheme.bodySmall),
             ]),

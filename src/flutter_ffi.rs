@@ -2802,6 +2802,11 @@ pub fn main_get_common(key: String) -> String {
         return crate::managed_config::managed_server_config_json();
     } else if key == "managed-update-state" {
         return crate::updater::managed_update_state_json();
+    } else if key == "managed-service-running" {
+        #[cfg(target_os = "windows")]
+        return crate::platform::windows::is_self_service_running().to_string();
+        #[cfg(not(target_os = "windows"))]
+        return String::new();
     } else     if key == "is-printer-installed" {
         #[cfg(target_os = "windows")]
         {

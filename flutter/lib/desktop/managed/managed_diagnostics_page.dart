@@ -5,9 +5,12 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'managed_update_controller.dart';
 
 class ManagedDiagnosticsPage extends StatefulWidget {
-  const ManagedDiagnosticsPage({Key? key}) : super(key: key);
+  const ManagedDiagnosticsPage({Key? key, this.updateController}) : super(key: key);
+
+  final ManagedUpdateController? updateController;
 
   @override
   State<ManagedDiagnosticsPage> createState() => _ManagedDiagnosticsPageState();
@@ -36,27 +39,40 @@ class _ProbeResult {
 class _ManagedDiagnosticsPageState extends State<ManagedDiagnosticsPage> {
   bool _loadingNetwork = false;
   bool _runningDiagnostics = false;
-  bool _checkingUpdate = false;
-  String _updateCheckMessage = '';
+  late final ManagedUpdateController _updates;
+  bool get _checkingUpdate => _updates.checking;
 
   List<Map<String, dynamic>> _interfaces = const [];
   List<_ProbeResult> _probes = const [];
   Map<String, dynamic> _serverConfig = const {};
-  Map<String, dynamic> _updateState = const {};
+  Map<String, dynamic> get _updateState => _updates.state;
   String _networkError = '';
   DateTime? _diagnosticTime;
 
   @override
   void initState() {
     super.initState();
+    _updates = widget.updateController ?? ManagedUpdateController();
+    _updates.addListener(_onUpdateState);
     _refreshAll();
+  }
+
+  void _onUpdateState() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _updates.removeListener(_onUpdateState);
+    if (widget.updateController == null) _updates.dispose();
+    super.dispose();
   }
 
   Future<void> _refreshAll() async {
     await Future.wait([
       _loadServerConfig(),
       _loadNetworkInfo(),
-      _loadUpdateState(),
+      _updates.load(),
     ]);
     await _runDiagnostics();
   }
@@ -276,87 +292,6 @@ $items | ConvertTo-Json -Compress
         _diagnosticTime = DateTime.now();
         _runningDiagnostics = false;
       });
-    }
-  }
-
-  Future<void> _loadUpdateState() async {
-    try {
-      final raw = await bind.mainGetCommon(key: 'managed-update-state');
-      final decoded = jsonDecode(raw);
-      if (decoded is Map<String, dynamic> && mounted) {
-        setState(() => _updateState = decoded);
-      }
-    } catch (e) {
-      debugPrint('Failed to load R11 update state: $e');
-    }
-  }
-
-  Future<void> _checkUpdate() async {
-    if (_checkingUpdate) return;
-    setState(() {
-      _checkingUpdate = true;
-      _updateCheckMessage = '';
-    });
-    final before = (_updateState['last_check_unix'] as num?)?.toInt() ?? 0;
-    try {
-      // The native API queues the request; wait for an actual completed
-      // check timestamp rather than treating the queue operation as success.
-      await bind.mainManagedCheckUpdate();
-      var finished = false;
-      // The manifest request may time out and retry via a fallback URL.
-      // Twelve seconds is not enough for the configured network timeouts.
-      for (var i = 0; i < 90; i++) {
-        await Future.delayed(const Duration(seconds: 1));
-        if (!mounted) return;
-        await _loadUpdateState();
-        final after =
-            (_updateState['last_check_unix'] as num?)?.toInt() ?? 0;
-        if (after > before) {
-          finished = true;
-          break;
-        }
-      }
-      if (!finished && mounted) {
-        setState(() {
-          _updateCheckMessage = '检查尚未完成或状态未刷新，请稍后重试';
-        });
-      }
-    } catch (e) {
-      debugPrint('Failed to request Managed update check: $e');
-      if (mounted) {
-        setState(() {
-          _updateCheckMessage = '检查请求失败，请查看日志';
-        });
-      }
-    } finally {
-      if (mounted) setState(() => _checkingUpdate = false);
-    }
-  }
-
-  String _updateResultText(String value) {
-    switch (value) {
-      case 'checked':
-        return '已检查';
-      case 'up-to-date':
-        return '已是最新版本';
-      case 'rollout-wait':
-        return '等待分批推送';
-      case 'downloaded':
-        return '已下载';
-      case 'waiting-for-idle':
-        return '已下载，等待空闲安装';
-      case 'installing':
-        return '正在安装';
-      case 'install-success':
-        return '升级程序已启动';
-      case 'install-failed':
-        return '安装失败';
-      case 'check-failed':
-        return '检查失败';
-      case 'not-checked':
-        return '尚未检查';
-      default:
-        return value.isEmpty ? '--' : value;
     }
   }
 
@@ -584,8 +519,6 @@ $items | ConvertTo-Json -Compress
         (_updateState['current_build'] as num?)?.toInt() ?? 0;
     final availableBuild =
         (_updateState['available_build'] as num?)?.toInt();
-    final hasUpdate =
-        availableBuild != null && availableBuild > currentBuild;
 
     return Column(
       children: [
@@ -600,18 +533,10 @@ $items | ConvertTo-Json -Compress
               : '${_updateState['available_version']} / Build ${availableBuild ?? '--'}',
         ),
         _kv('更新通道', _updateState['channel']?.toString() ?? 'stable'),
-        _kv('上次检查', _formatUnix(_updateState['last_check_unix'])),
+        _kv('上次检查', _updates.lastCheck),
         _kv(
           '状态',
-          _checkingUpdate
-              ? '正在检查更新…'
-              : _updateCheckMessage.isNotEmpty
-                  ? _updateCheckMessage
-                  : hasUpdate
-                      ? '发现新版本'
-                      : _updateResultText(
-                          _updateState['last_result']?.toString() ?? '',
-                        ),
+          _updates.statusText,
         ),
         _kv(
           '下载状态',
@@ -657,7 +582,7 @@ $items | ConvertTo-Json -Compress
               ),
               const SizedBox(width: 8),
               FilledButton.icon(
-                onPressed: _checkingUpdate ? null : _checkUpdate,
+                onPressed: _checkingUpdate ? null : _updates.check,
                 icon: _checkingUpdate
                     ? const SizedBox(
                         width: 16,

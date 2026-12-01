@@ -10,7 +10,7 @@ on:
         type: boolean
   push:
     branches:
-      - rustdesk-managed-1.5.3-r3
+      - rustdesk-managed-1.5.3-r4
     paths-ignore:
       - ".github/workflows/managed-windows-msi.yml"
 
@@ -29,8 +29,8 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_ROOT: "C:\\vcpkg"
   VERSION: "1.5.3"
-  MANAGED_VERSION: "1.5.3-r3"
-  MANAGED_BUILD: "1018"
+  MANAGED_VERSION: "1.5.3-r4"
+  MANAGED_BUILD: "1019"
   MSI_REVISION_BASE: "30000000"
   # Public, stable salt for Managed permanent-password hashing. Keep unchanged
   # across future Managed releases so remembered peer credentials remain valid.
@@ -153,7 +153,7 @@ jobs:
           Push-Location ./flutter
           try {
             flutter pub get
-            flutter analyze --no-fatal-infos --no-fatal-warnings lib/desktop/managed/managed_dashboard.dart lib/desktop/managed/managed_lan_page.dart lib/desktop/managed/managed_diagnostics_page.dart
+            flutter analyze --no-fatal-infos --no-fatal-warnings lib/desktop/managed/managed_dashboard.dart lib/desktop/managed/managed_lan_page.dart lib/desktop/managed/managed_diagnostics_page.dart lib/desktop/managed/managed_update_controller.dart
             if ($LASTEXITCODE -ne 0) {
               throw "Managed Flutter dashboard analysis failed"
             }
