@@ -242,7 +242,15 @@ async fn start_hbbs_sync_async() {
                                 }
                                 *PRO.lock().unwrap() = true;
                             } else if x == "ID_NOT_FOUND" {
-                                info_uploaded.last_uploaded = None; // next heartbeat will upload sysinfo again
+                                // Preserve the original fast registration retry for base
+                                // sysinfo; a pending R11 asset snapshot can be much larger.
+                                // Keep it pending and bound repeated rejected inventory uploads.
+                                info_uploaded.uploaded = false;
+                                info_uploaded.last_uploaded = if assets_changed {
+                                    Some(Instant::now())
+                                } else {
+                                    None
+                                };
                             } else {
                                 info_uploaded.last_uploaded = Some(Instant::now());
                             }
