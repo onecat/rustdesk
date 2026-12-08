@@ -142,6 +142,8 @@
 | API-10 | R10：追加 local_ip、mac_address、arch、os_build、os_ubr、uptime、service_running、installed；IP/MAC 同网卡，未知值 null | `src/managed_config.rs` | 多网卡、无网卡、注册表缺失、服务停止/无权限、安装/便携模式实测 |
 | API-11 | R10：同步线程缓存遥测快照 60 秒，原心跳节奏不变，不额外增加 HTTP 请求 | 同上；`src/hbbs_http/sync.rs` | 初次上报、60 秒缓存、变化后的心跳更新、CPU/内存开销与旧版本对比 |
 
+R9/R10 复审修正（R11 候选生效）：API-03～06 增加独立同步/审计连接池、SOCKS 远端 DNS、单次抖动及有界分路径限流冷却、审计正文不记录；API-09～11 保留原字段、使用本地 IP Helper 活动网卡及原生 uptime，维持缓存和原心跳。参见 [R9/R10 复审报告](docs/managed-1.5.3-R9-R10-review.md)；历史正式版不覆盖。
+
 ### AST — R11 Windows 资产管理（候选）
 
 | ID | 功能 / 保留行为 | 主要实现位置 | 回归验收 |
