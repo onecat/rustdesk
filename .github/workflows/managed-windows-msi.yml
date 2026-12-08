@@ -10,7 +10,7 @@ on:
         type: boolean
   push:
     branches:
-      - rustdesk-managed-1.5.3-r10
+      - rustdesk-managed-1.5.3-r11
     paths-ignore:
       - ".github/workflows/managed-windows-msi.yml"
 
@@ -29,8 +29,8 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_ROOT: "C:\\vcpkg"
   VERSION: "1.5.3"
-  MANAGED_VERSION: "1.5.3-R10"
-  MANAGED_BUILD: "1025"
+  MANAGED_VERSION: "1.5.3-R11"
+  MANAGED_BUILD: "1026"
   MSI_REVISION_BASE: "30000000"
   # Public, stable salt for Managed permanent-password hashing. Keep unchanged
   # across future Managed releases so remembered peer credentials remain valid.
@@ -41,9 +41,6 @@ env:
 
 jobs:
   validate-api-token:
-    # The approved R10 promotion reuses a previously verified artifact; do not rebuild it.
-    if: >-
-      ${{ !(github.event_name == 'push' && github.event.head_commit.message == 'release: promote verified CatDesk 1.5.3-R10 Build 1025 to Stable') }}
     name: Validate CatDesk API Token configuration
     runs-on: ubuntu-22.04
     steps:
@@ -440,68 +437,14 @@ jobs:
 
   publish-release:
     name: publish-release
-    # Only explicit manual publication or the approved, pinned R10 artifact promotion.
+    # Ordinary pushes only create test artifacts. Stable requires explicit approval.
     if: >-
-      always() &&
-      github.ref == 'refs/heads/rustdesk-managed-1.5.3-r10' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.publish_release &&
-        needs.build-x64-msi.result == 'success') ||
-       (github.event_name == 'push' && github.event.head_commit.message == 'release: promote verified CatDesk 1.5.3-R10 Build 1025 to Stable'))
+      github.ref == 'refs/heads/rustdesk-managed-1.5.3-r11' &&
+      github.event_name == 'workflow_dispatch' && inputs.publish_release
     needs: [build-x64-msi]
     runs-on: ubuntu-22.04
     steps:
-      - name: Verify and download approved R10 build artifact
-        if: >-
-          ${{ github.event_name == 'push' && github.event.head_commit.message == 'release: promote verified CatDesk 1.5.3-R10 Build 1025 to Stable' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          APPROVED_SOURCE_SHA: "c7486d4c9d0b39b41a8a6384b78b719a92f01032"
-          APPROVED_MSI_SHA256: "2b27cf5ed675d3a23e7fc60c3d8989033626a534ca7843cdba046ab39ff74945"
-          APPROVED_MSI_SIZE: "26406912"
-          APPROVED_ARCHIVE_SHA256: "595cf0236963d03de1aab836a217f16351ef2854daf00130c3f0632338f97213"
-        shell: bash
-        run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48066789686" > approved-run.json
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16172984700" > approved-artifact.json
-          python - <<'PY'
-          import json, os
-          from pathlib import Path
-          run = json.loads(Path("approved-run.json").read_text())
-          artifact = json.loads(Path("approved-artifact.json").read_text())
-          assert run["id"] == 48066789686
-          assert run["status"] == "completed" and run["conclusion"] == "success"
-          assert run["head_branch"] == "rustdesk-managed-1.5.3-r10"
-          assert run["head_sha"] == os.environ["APPROVED_SOURCE_SHA"]
-          assert run["workflow_id"] == 363022580
-          assert artifact["id"] == 16172984700 and not artifact["expired"]
-          assert artifact["name"] == "rustdesk-managed-1.5.3-R10-x86_64-msi"
-          assert artifact["workflow_run"]["id"] == run["id"]
-          assert artifact["workflow_run"]["head_sha"] == run["head_sha"]
-          assert artifact["digest"] == "sha256:" + os.environ["APPROVED_ARCHIVE_SHA256"]
-          PY
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16172984700/zip" > approved-r10.zip
-          echo "$APPROVED_ARCHIVE_SHA256  approved-r10.zip" | sha256sum -c -
-          python - <<'PY'
-          import hashlib, json, os, zipfile
-          from pathlib import Path
-          root = Path("release-input")
-          root.mkdir()
-          msi_name = "rustdesk-managed-1.5.3-R10-x86_64.msi"
-          with zipfile.ZipFile("approved-r10.zip") as z:
-              for name in ("managed-build.json", msi_name):
-                  if z.namelist().count(name) != 1:
-                      raise SystemExit("Missing or duplicate approved artifact file")
-                  (root / name).write_bytes(z.read(name))
-          msi = root / msi_name
-          assert msi.stat().st_size == int(os.environ["APPROVED_MSI_SIZE"])
-          assert hashlib.sha256(msi.read_bytes()).hexdigest() == os.environ["APPROVED_MSI_SHA256"]
-          with open(os.environ["GITHUB_ENV"], "a") as fh:
-              fh.write("APPROVED_ARTIFACT_SOURCE_SHA=" + os.environ["APPROVED_SOURCE_SHA"] + "\n")
-          PY
-
       - name: Download exact MSI artifact
-        if: ${{ github.event_name == 'workflow_dispatch' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: rustdesk-managed-${{ env.MANAGED_VERSION }}-x86_64-msi
@@ -541,8 +484,7 @@ jobs:
           if len(data) != int(meta.get("size", -1)):
               raise SystemExit("MSI size mismatch")
           source_sha = str(meta.get("source_sha", ""))
-          expected_source = os.environ.get("APPROVED_ARTIFACT_SOURCE_SHA", os.environ["GITHUB_SHA"])
-          if source_sha != expected_source:
+          if source_sha != os.environ["GITHUB_SHA"]:
               raise SystemExit("MSI does not belong to this approved source commit")
           if len(source_sha) != 40 or any(ch not in "0123456789abcdefABCDEF" for ch in source_sha):
               raise SystemExit("source_sha is invalid")
@@ -599,7 +541,7 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --target "$SOURCE_SHA" \
               --title "CatDesk ${MANAGED_VERSION}" \
-              --notes "CatDesk ${MANAGED_VERSION} (Build ${MANAGED_BUILD}), based on RustDesk 1.5.3. Retains Bearer Token authentication and adds CatDesk version, network, OS and service telemetry. SHA-256: $MSI_SHA256" \
+              --notes "CatDesk ${MANAGED_VERSION} (Build ${MANAGED_BUILD}), based on RustDesk 1.5.3. Retains authenticated R10 telemetry and adds low-frequency hardware, operating system, storage and network asset inventory. SHA-256: $MSI_SHA256" \
               --latest
           fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$SOURCE_SHA"
