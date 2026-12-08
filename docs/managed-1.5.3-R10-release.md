@@ -16,3 +16,5 @@
 参见 [API V1.1](CATDESK_API_V1.1.md) 和 [功能基线](../CATDESK_FEATURES.md)。
 
 - 发布触发修正：首次 workflow #67 在 Job 启动前失败；修正 YAML 发布条件后重试，仍固定同一个已成功构建的产物。
+
+- Workflow #68 已完成原 MSI 的 ZIP、SHA-256、大小、版本与源码验证，创建 Release 时返回 HTTP 403，Stable 未更新。用户已配置独立发布 Secret `CATDESK_RELEASE_TOKEN`；仅发布 Release 和 Stable 的步骤使用该凭证，构建和产物读取仍使用原 GitHub Token。再次请求晋升同一产物。
