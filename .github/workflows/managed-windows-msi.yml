@@ -10,7 +10,7 @@ on:
         type: boolean
   push:
     branches:
-      - rustdesk-managed-1.5.3-r9
+      - rustdesk-managed-1.5.3-r10
     paths-ignore:
       - ".github/workflows/managed-windows-msi.yml"
 
@@ -29,8 +29,8 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_ROOT: "C:\\vcpkg"
   VERSION: "1.5.3"
-  MANAGED_VERSION: "1.5.3-R9"
-  MANAGED_BUILD: "1024"
+  MANAGED_VERSION: "1.5.3-R10"
+  MANAGED_BUILD: "1025"
   MSI_REVISION_BASE: "30000000"
   # Public, stable salt for Managed permanent-password hashing. Keep unchanged
   # across future Managed releases so remembered peer credentials remain valid.
@@ -439,7 +439,7 @@ jobs:
     name: publish-release
     # No Stable promotion on pushes. Only an explicit future manual release dispatch.
     if: >-
-      github.ref == 'refs/heads/rustdesk-managed-1.5.3-r9' &&
+      github.ref == 'refs/heads/rustdesk-managed-1.5.3-r10' &&
       github.event_name == 'workflow_dispatch' && inputs.publish_release
     needs: [build-x64-msi]
     runs-on: ubuntu-22.04
@@ -540,7 +540,7 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --target "$SOURCE_SHA" \
               --title "CatDesk ${MANAGED_VERSION}" \
-              --notes "CatDesk ${MANAGED_VERSION} (Build ${MANAGED_BUILD}), based on RustDesk 1.5.3. Adds Bearer Token authentication for telemetry and audit APIs, strict HTTPS and bounded retry behavior. SHA-256: $MSI_SHA256" \
+              --notes "CatDesk ${MANAGED_VERSION} (Build ${MANAGED_BUILD}), based on RustDesk 1.5.3. Retains Bearer Token authentication and adds CatDesk version, network, OS and service telemetry. SHA-256: $MSI_SHA256" \
               --latest
           fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$SOURCE_SHA"
