@@ -93,6 +93,8 @@ async fn start_hbbs_sync_async() {
     let mut info_uploaded = InfoUploaded::default();
     let mut sysinfo_ver = "".to_owned();
     let mut blocked_until: Option<Instant> = None;
+    #[cfg(target_os = "windows")]
+    let mut telemetry = crate::managed_config::ManagedTelemetry::default();
     loop {
         tokio::select! {
             _ = interval.tick() => {
@@ -181,6 +183,8 @@ async fn start_hbbs_sync_async() {
                     if !note.is_empty() {
                         v[keys::OPTION_PRESET_NOTE] = json!(note);
                     }
+                    #[cfg(target_os = "windows")]
+                    telemetry.append_to(&mut v);
                     let v = v.to_string();
                     let mut hash = "".to_owned();
                     if crate::is_public(&url) {
@@ -253,6 +257,8 @@ async fn start_hbbs_sync_async() {
                 }
                 let modified_at = LocalConfig::get_option("strategy_timestamp").parse::<i64>().unwrap_or(0);
                 v["modified_at"] = json!(modified_at);
+                #[cfg(target_os = "windows")]
+                telemetry.append_to(&mut v);
                 let response = super::managed_api::sync_post(url.clone(), v.to_string(), &mut blocked_until).await;
                 if let Err(err) = &response {
                     hbb_common::throttled_log!(API_LOG_INTERVAL, warn, "Heartbeat failed: {err:?}");
