@@ -245,12 +245,12 @@ async fn start_hbbs_sync_async() {
                                 // Preserve the original fast registration retry for base
                                 // sysinfo; a pending R11 asset snapshot can be much larger.
                                 // Keep it pending and bound repeated rejected inventory uploads.
-                                info_uploaded.uploaded = false;
-                                info_uploaded.last_uploaded = if assets_changed {
-                                    Some(Instant::now())
+                                if assets_changed {
+                                    info_uploaded.uploaded = false;
+                                    info_uploaded.last_uploaded = Some(Instant::now());
                                 } else {
-                                    None
-                                };
+                                    info_uploaded.last_uploaded = None;
+                                }
                             } else {
                                 info_uploaded.last_uploaded = Some(Instant::now());
                             }
