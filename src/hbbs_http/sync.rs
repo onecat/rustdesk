@@ -95,6 +95,8 @@ async fn start_hbbs_sync_async() {
     let mut blocked_until: Option<Instant> = None;
     #[cfg(target_os = "windows")]
     let mut telemetry = crate::managed_config::ManagedTelemetry::default();
+    #[cfg(target_os = "windows")]
+    let mut assets = crate::managed_assets::AssetInventory::default();
     loop {
         tokio::select! {
             _ = interval.tick() => {
@@ -110,6 +112,8 @@ async fn start_hbbs_sync_async() {
                 if config::option2bool("stop-service", &Config::get_option("stop-service")) {
                     continue;
                 }
+                #[cfg(target_os = "windows")]
+                assets.tick();
                 let conns = Connection::alive_conns();
                 if info_uploaded.uploaded && (url != info_uploaded.url || id != info_uploaded.id) {
                     info_uploaded.uploaded = false;
@@ -133,7 +137,11 @@ async fn start_hbbs_sync_async() {
                 let sys_username = v["username"].as_str().unwrap_or_default().to_string();
                 // Though the username comparison is only necessary on Windows,
                 // we still keep the comparison on other platforms for consistency.
-                let need_upload = (!info_uploaded.uploaded || info_uploaded.username.as_ref() != Some(&sys_username)) &&
+                #[cfg(target_os = "windows")]
+                let assets_changed = assets.needs_upload();
+                #[cfg(not(target_os = "windows"))]
+                let assets_changed = false;
+                let need_upload = (!info_uploaded.uploaded || assets_changed || info_uploaded.username.as_ref() != Some(&sys_username)) &&
                     info_uploaded.last_uploaded.map(|x| x.elapsed() >= UPLOAD_SYSINFO_TIMEOUT).unwrap_or(true);
                 if need_upload {
                     v["version"] = json!(crate::VERSION);
@@ -185,6 +193,8 @@ async fn start_hbbs_sync_async() {
                     }
                     #[cfg(target_os = "windows")]
                     telemetry.append_to(&mut v);
+                    #[cfg(target_os = "windows")]
+                    assets.append_to(&mut v);
                     let v = v.to_string();
                     let mut hash = "".to_owned();
                     if crate::is_public(&url) {
@@ -222,6 +232,8 @@ async fn start_hbbs_sync_async() {
                     match super::managed_api::sync_post(url.replace("heartbeat", "sysinfo"), v, &mut blocked_until).await {
                         Ok(x)  => {
                             if x == "SYSINFO_UPDATED" {
+                                #[cfg(target_os = "windows")]
+                                assets.uploaded();
                                 info_uploaded = InfoUploaded::uploaded(url.clone(), id.clone(), sys_username);
                                 log::info!("sysinfo updated");
                                 if !hash.is_empty() {
@@ -266,6 +278,8 @@ async fn start_hbbs_sync_async() {
                 if let Ok(s) = response {
                     if let Ok(mut rsp) = serde_json::from_str::<HashMap::<&str, Value>>(&s) {
                         if rsp.remove("sysinfo").is_some() {
+                            #[cfg(target_os = "windows")]
+                            assets.request_refresh();
                             info_uploaded.uploaded = false;
                             config::Status::set("sysinfo_hash", "".to_owned());
                             log::info!("sysinfo required to forcely update");
