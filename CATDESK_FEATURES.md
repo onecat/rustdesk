@@ -1,0 +1,208 @@
+# CatDesk 定制功能清单与回归验收基线
+
+> 本文件是 CatDesk 长期维护的功能索引和上游迁移验收基线，不是发行说明或已通过测试的证明。任何删除、弱化或改变现有安全策略的修改，须单独说明并取得批准。
+
+## 1. 基线与状态
+
+- 官方基线：RustDesk 1.5.3，`95cca3f661f635b3cc85c04935fe8d96d8f432ef`。
+- 正式版基线：CatDesk **1.5.3-R8 / Build 1023**，MSI revision 30001023；以 R8 发布说明和实际 Stable manifest 为准。
+- 开发候选：**1.5.3-R9 / Build 1024**，API 认证代码提交 `2adc5d8560401c6af37bf98066bb339ff25bdd56`，不代表已构建、联调或发布。
+- 初次盘点：2026-12-08。GitHub compare 对官方基线返回 R8 领先 53 个提交、51 个变更文件；R9 在本文档提交前领先 54 个提交。提交数/文件数不等于功能数。
+- 下文「基线」表示 R8 版本文档或相关源码所支持的保留要求，并非逐项实机测试结论。「候选」表示 R9 已提交实现但尚未在本清单中验证。「待核」表示已有历史线索但未获得充分证据，不得当作当前已实现功能。
+- 编号长期稳定，禁止复用已退役编号；表内同类行为可作为一个回归项，不按代码文件机械计数。除特别标明外，适用 Windows Managed 客户端。
+
+## 2. 功能矩阵
+
+每行给出编号、应保留的行为、主要实现位置（可能涉及其他调用点）和验收条件。路径是仓库相对路径，具体函数及行号以当前分支为准。
+
+### NET — 私有服务器及策略（R8 基线）
+
+| ID | 功能 / 保留行为 | 主要实现位置 | 回归验收 |
+|---|---|---|---|
+| NET-01 | 固定 ID 服务器 `rustdesk-server.catmak.name` | `src/managed_config.rs` | 新装及升级均使用私有 ID 服务 |
+| NET-02 | 固定 Relay 服务器 `rustdesk-relay.catmak.name` | 同上 | 强制 Relay 时仍使用私有服务 |
+| NET-03 | 固定 API 服务 `https://rustdesk-api.catmak.name` | 同上 | 上报目的地址正确 |
+| NET-04 | 固定服务器公钥 | 同上 | 与私有服务兼容，错误公钥不能认证 |
+| NET-05 | 强制服务器配置，隐藏服务器设置入口 | 同上；`desktop_setting_page.dart` | 普通 UI 不能改写服务器 |
+| NET-06 | 禁止 `--config` 覆盖私有配置 | `src/core_main.rs` | 注入尝试不能改变有效配置 |
+| NET-07 | 禁止深层链接修改服务器 | `src/managed_config.rs` | URI 不改变有效服务器配置 |
+| NET-08 | 禁用账号相关页面和功能 | 同上 | 无登录、账户管理入口 |
+| NET-09 | 隐藏帮助卡片和远程打印机设置 | 同上 | 不显示对应入口；不将隐藏误称为协议禁用 |
+| NET-10 | 保留远程配置修改能力，但不得绕过服务器及密码锁定 | 同上；`src/common.rs` | 合法远程设置可用，强制策略不可被覆盖 |
+
+### AUTH — 密码与访问控制（R8 基线；监听入口隔离引入 R3）
+
+| ID | 功能 / 保留行为 | 主要实现位置 | 回归验收 |
+|---|---|---|---|
+| AUTH-01 | 构建注入默认永久密码的派生材料，禁止明文进入源码 | `src/managed_config.rs`；Managed MSI workflow | 无明文泄露；默认认证有效 |
+| AUTH-02 | 预置密码生效时禁用用户修改永久密码，移除预置密码警告 | `src/managed_config.rs`；设置与 IPC 调用链 | UI 不可改写；CLI/IPC 覆盖路径须专项核查 |
+| AUTH-03 | 预置密码优先于历史本地密码 | `src/managed_config.rs::apply` | 旧配置不能覆盖有效预置材料 |
+| AUTH-04 | 管理密码独立于远程访问密码；独立派生材料和稳定 salt | `src/managed_config.rs`；MSI workflow | 两类密码分别验证；升级后兼容 |
+| AUTH-05 | 以密码作为 Managed 默认批准模式，启用永久及临时密码 | `src/managed_config.rs` | 正确模式，不破坏上游请求批准机制 |
+| AUTH-06 | 临时密码长度 8 字符，显示真实 IPC 同步值 | `src/managed_config.rs`；`flutter/lib/models/server_model.dart` | 显示值实际可用；无 UI 假密码 |
+| AUTH-07 | 临时密码原生刷新、复制及登录后轮换 | `managed_dashboard.dart`；原生密码机制 | 刷新后新密码有效，旧密码行为符合原生规则 |
+| AUTH-08 | 仅实际本地 TCP 直连监听入口允许永久密码，同时保留临时密码 | `src/server.rs`；`src/server/connection.rs` | IP:21118 的正确永久/临时密码可用，错误密码拒绝 |
+| AUTH-09 | ID/P2P/Relay 禁止永久密码（包括锁屏/登录界面回退） | `src/rendezvous_mediator.rs`；`src/server/connection.rs` | 两类连接及锁屏状态均拒绝永久密码，临时密码可用 |
+| AUTH-10 | 信任内部 listener-origin 标志，不相信客户端 username 或来源 IP；隔离入口会话缓存 | `src/server/connection.rs` | 伪造字段不能提权；入口间不能复用密码/2FA 缓存 |
+| AUTH-11 | 管理模式验证密码；支持手动锁、10 分钟空闲锁、Windows 会话锁 | `managed_dashboard.dart`；`src/flutter_ffi.rs` | 未解锁不能进入管理页面；三类锁定均有效 |
+| AUTH-12 | 保留上游密码哈希、重放防护、IPC 同步、2FA 与批准协议 | `src/server/connection.rs`；上游调用链 | 各原生机制无回归；不得以 UI 限制替代后端认证 |
+
+注意：AUTH-08 限制的是认证入口，不是网络可达范围。21118 若暴露或端口转发到外网，也可能被访问；部署时通过防火墙和网络策略限制授权来源。
+
+### MSI — Windows 安装、服务与部署（R8 基线）
+
+| ID | 功能 / 保留行为 | 主要实现位置 | 回归验收 |
+|---|---|---|---|
+| MSI-01 | Windows x64 MSI 专用构建及版本元数据 | `.github/workflows/managed-windows-msi.yml`；`res/msi/Package/Package.wxs` | MSI 版本、Build、revision 与发布元数据一致 |
+| MSI-02 | Windows 后台服务自动启动；隐藏停止服务入口并固定 stop-service 策略 | `src/managed_config.rs`；MSI 组件 | 重启后服务正常；普通 UI 无停止入口 |
+| MSI-03 | 安装后不意外打开主界面/向导，不默认创建桌面快捷方式 | `res/msi/Package/`；`src/core_main.rs` | 新装、静默安装及升级测试 |
+| MSI-04 | 支持独立的 MSI `REMOTE_PASSWORD`、`ADMIN_PASSWORD` 每机覆盖 | `res/msi/CustomActions/CustomActions.cpp`；`CustomActions.wxs` | 分别设置任一属性或同时设置均有效 |
+| MSI-05 | 新装省略覆盖值使用构建默认；升级省略覆盖值保留既有覆盖 | 同上；`src/managed_config.rs` | 覆盖升级后凭证不变 |
+| MSI-06 | MSI 属性 hidden/secure；注册表仅持久化派生材料及 salt | 同上 | 检查安装日志和注册表，无明文持久化 |
+| MSI-07 | 卸载保护：无授权的静默卸载受阻，交互卸载须密码验证；授权卸载清理每机覆盖 | 同上；`docs/managed-r10-install.md` | 静默/交互/错误密码/正确密码及升级例外路径 |
+| MSI-08 | 保留 RustDesk EXE、服务名、MSI 升级身份、配置路径与发布标签体系 | `res/msi/`；`src/core_main.rs`；R3 文档 | 覆盖升级而非并行安装，服务与配置保留 |
+
+部署提示：即使 MSI 属性隐藏，具有本机高权限的软件仍可能观察安装命令行；不得将真实凭证写入文档、明文脚本或日志。
+
+### LAN — 局域网发现与直连（R8 基线）
+
+| ID | 功能 / 保留行为 | 主要实现位置 | 回归验收 |
+|---|---|---|---|
+| LAN-01 | 默认启用 LAN discovery、本机响应发现 | `src/managed_config.rs`；`src/lan.rs` | 两台 Managed 双向发现 |
+| LAN-02 | 启用 TCP IP 直连，固定默认端口 21118 | `src/managed_config.rs`；`src/server.rs` | IP:21118 直连成功 |
+| LAN-03 | 记录发现报文来源及设备地址，选择有效 IPv4；不能将旁路由当作设备真实地址 | `src/lan.rs`；`src/managed_config.rs` | 多网卡、旁路由环境检查地址；无法确定时不声称已找到真实 IP |
+| LAN-04 | 管理模式 LAN 搜索/过滤/设备卡片、直接连接及 WOL 操作 | `flutter/lib/desktop/managed/managed_lan_page.dart` | 发现设备以正确 IP 连接，WOL 原有行为保留 |
+| LAN-05 | 首页合并显示 IPv4:21118，可复制；与官方客户端发现互操作作为回归项 | `managed_dashboard.dart`；`src/lan.rs` | 地址显示准确；分别测试官方与 Managed 客户端 |
+
+### UPD — 独立更新系统（R8 基线；R2/R4/R6 改进）
+
+| ID | 功能 / 保留行为 | 主要实现位置 | 回归验收 |
+|---|---|---|---|
+| UPD-01 | 禁用官方检查与自动更新入口，使用独立 Managed 更新链路 | `src/managed_config.rs`；`src/updater.rs` | 仅受 CatDesk 更新渠道控制 |
+| UPD-02 | Stable manifest、channel/schema、版本与 Build 校验 | `src/updater.rs`；`scripts/managed_update_manifest.py` | 错误 manifest/渠道/旧 Build 拒绝 |
+| UPD-03 | 支持分批 rollout、设备 cohort 与非强制更新 | 同上 | 0%、部分、100% rollout 行为正确 |
+| UPD-04 | 主下载源与 GitHub fallback；严格 HTTPS 与受信更新源 | `src/updater.rs` | 主源异常时正确回退；不接受不可信来源 |
+| UPD-05 | 下载大小与 SHA-256 校验、临时文件和验证后安装 | 同上 | 篡改或截断 MSI 拒绝安装 |
+| UPD-06 | 有活动远程会话时延迟安装，保留 Windows 提权及安全 MSI handoff | 同上；`src/platform/windows.rs` | 远程会话不被更新中断；空闲时按策略安装 |
+| UPD-07 | 自动检查初始随机延迟 120–600 秒、正常周期 6 小时、最短间隔 10 分钟 | `src/updater.rs` | 自动检查频率符合策略 |
+| UPD-08 | 手动检查打断初始延迟、绕过自动检查最短间隔 | 同上；R2 文档 | 启动立即检查；10 分钟内再次检查有效 |
+| UPD-09 | 首页与诊断共享 pending 状态、实际结果和毫秒时间戳；只读状态目录使用进程内回退 | `src/updater.rs`；`managed_update_controller.dart` | 慢请求/离线/并发点击/权限不足时不伪造成功 |
+| UPD-10 | 普通用户可在版本号旁检查更新，不需解锁；新于 Stable 显示无需更新 | `managed_dashboard.dart`；`managed_update_controller.dart` | 锁定/解锁状态均可检查，无重复入口或请求 |
+
+### UI — 品牌、首页、管理界面（R8 基线；R3–R7 改进）
+
+| ID | 功能 / 保留行为 | 主要实现位置 | 回归验收 |
+|---|---|---|---|
+| UI-01 | 主窗口及托盘 CatDesk 品牌；保留原有图标、后台身份和安装身份 | `flutter/windows/runner/main.cpp`；`src/core_main.rs`；`src/tray.rs` | 启动、托盘、URI 唤醒正常 |
+| UI-02 | 四卡片首页：远程访问、设备信息、系统状态、运行状态 | `flutter/lib/desktop/managed/managed_dashboard.dart` | 四卡片完整，远程访问优先 |
+| UI-03 | 显示 ID、真实临时密码、IPv4:端口及复制/刷新操作；永久密码不显示 | 同上 | 复制正确，无假密码及明文永久密码 |
+| UI-04 | 底部显示服务器状态、运行版本/Build 与 Stable 更新入口 | 同上；`managed_update_controller.dart` | 不重复显示；正确区分当前与 Stable |
+| UI-05 | 固定主窗口，首页 860×550、管理模式 1000×660 逻辑像素 | `flutter/lib/common.dart`；`managed_dashboard.dart`；`flutter/lib/main.dart` | 正确启动/解锁/锁定；禁止手动改变主窗尺寸或最大化 |
+| UI-06 | DPI、工作区及显示器适配；保存合法位置、串行窗口切换、最小化恢复 | 同上 | 1024×768/1920×1080，100/125/150% DPI，切屏及快速锁定 |
+| UI-07 | 不限制独立远程桌面、文件、终端等会话窗口的缩放/最大化 | `flutter/lib/common.dart`；主窗口逻辑 | 独立会话窗口仍可调整 |
+| UI-08 | 移除手动状态刷新；保留定时及恢复刷新；浅/深主题、受限屏幕滚动 | `managed_dashboard.dart`；`managed_ui_style.dart` | 状态自动更新，无裁切 |
+| UI-09 | 管理解锁后六项侧边栏导航，窄窗口图标栏及独立内容滚动 | `managed_dashboard.dart` | 各管理页面可访问、选中状态正确，锁定后隐藏 |
+| UI-10 | 远程连接、文件、终端表单统一样式，输入框和按钮同行，38 逻辑像素高、8 像素间隔，窄屏降级 | `managed_ui_style.dart`；`flutter/lib/desktop/pages/connection_page.dart`；`managed_dashboard.dart` | 输入、Enter、按钮及窄屏布局均正常 |
+| UI-11 | 保留原生 ID 格式化、自动补全、历史/收藏/发现列表、菜单和设备操作 | `flutter/lib/common/widgets/peer_tab_page.dart`；`peers_view.dart`；`connection_page.dart` | 原有连接方式和操作无回归；空列表使用中性提示 |
+| UI-12 | 远程显示默认适应窗口、滚动条；用户显式及 per-peer 偏好优先 | `src/managed_config.rs`；1.5.1 迁移文档 | 新配置默认正确，现有偏好不重置 |
+
+### SYS — 系统信息与诊断（R8 基线）
+
+| ID | 功能 / 保留行为 | 主要实现位置 | 回归验收 |
+|---|---|---|---|
+| SYS-01 | Windows 注册表识别版本、edition、DisplayVersion、Build/UBR | `src/managed_config.rs` | Windows 10/11 正确区分，不误标 Windows Server；读取失败回退 |
+| SYS-02 | 首页显示设备、系统及运行资源信息 | `src/managed_config.rs::managed_system_info_json`；`src/flutter_ffi.rs`；Dashboard | 资源值真实，刷新及无数据状态合理 |
+| SYS-03 | 查询实际 Windows 服务运行状态与 LAN 配置状态 | Dashboard；`src/flutter_ffi.rs` | 服务停止或状态未知不能显示健康 |
+| SYS-04 | 保护诊断页面，展示服务器、运行与更新信息 | `flutter/lib/desktop/managed/managed_diagnostics_page.dart` | 锁定时不可进入；解锁后结果真实 |
+| SYS-05 | Managed FFI 桥接、中文/繁中/英文文案与错误回退 | `src/flutter_ffi.rs`；`src/lang/{cn,tw,en}.rs` | 无桥接崩溃、关键文本正常、错误不伪装成功 |
+
+### REL — 构建与发布（R8 基线）
+
+| ID | 功能 / 保留行为 | 主要实现位置 | 回归验收 |
+|---|---|---|---|
+| REL-01 | 官方版本、Managed 版本、Build、MSI revision 同步 | MSI workflow；`src/managed_config.rs` | 元数据一致；Build 单调递增 |
+| REL-02 | 测试构建与正式发布隔离；普通代码推送不晋升 Stable | MSI workflow | 测试构建不改 Stable manifest |
+| REL-03 | 发布使用准确源码 SHA 和 CI 产物，校验大小/SHA-256/安装包元数据 | MSI workflow；`scripts/managed_update_manifest.py` | 任一验证失败阻止晋升 |
+| REL-04 | 旧 Release 不覆盖，Stable 晋升需明确批准；保持大小写版本后缀兼容及串行发布 | MSI workflow；主分支发布协调；R8 文档 | 不污染旧版本；并发晋升受控 |
+
+### API — R9 候选（未计入 R8）
+
+| ID | 功能 / 保留行为 | 主要实现位置 | 回归验收 |
+|---|---|---|---|
+| API-01 | 六条精确上报/审计路径使用 Authorization: Bearer；限定 HTTPS、指定私有域名和 443 端口 | `src/hbbs_http/managed_api.rs` | heartbeat、sysinfo、sysinfo_ver、audit/conn、audit/file、audit/alarm；其他目的地址不附带 Token |
+| API-02 | 严格 TLS、禁止跳过证书校验、HTTP 降级、重定向及匿名回退 | 同上 | 无效证书/30x/错误目的地址均不能泄露 Token |
+| API-03 | HTTP/HTTPS/SOCKS 代理保持端到端证书校验；六条路径暂不使用 rendezvous raw TCP API 代理 | 同上；`src/hbbs_http.rs` | 代理连通测试、无不安全 TCP 回退；远程连接不受影响 |
+| API-04 | 同步请求仅 2xx 视为成功；401/403 至少 300 秒退避，429 默认 60 秒或按 Retry-After 有界退避（上限 900 秒）及抖动 | `src/hbbs_http/sync.rs` | 正常心跳与 JSON 不变；错误响应不当作成功 |
+| API-05 | 审计保留 nonce 去重、最多三次、10/30 秒退避与 120 秒重试期限；401/403 不重试，429/5xx 有界 | `src/server/connection.rs`；`managed_api.rs` | 去重、失败重试、全局认证冷却、空成功响应 |
+| API-06 | 成功响应上限 256 KiB，不解析/记录错误正文，不记录 Token | `managed_api.rs` | 超限拒绝、无凭证日志 |
+| API-07 | CI 通过 repository secret `CATDESK_API_TOKEN` 注入；32 随机字节，64 字符十六进制或 43 字符无填充 Base64URL；缺失/无效凭证阻断构建或阻止匿名上报 | MSI workflow；`managed_api.rs` | 缺失/错误格式测试；无源码、日志、URL、命令行及含凭证 Rust cache 泄露 |
+| API-08 | 原 JSON、路径、成功语义及普通远程认证不变；服务端先兼容 R9，联调并完成迁移后关闭 R8 匿名兼容 | R9 文档；上述调用链 | 真实服务端六接口联调；当前私有域名不触发 sysinfo_ver，需测试环境单独覆盖 |
+
+R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身份认证的替代品；服务端仍应限流、设备授权及容量限制。服务端改造不属于 R9 客户端提交范围。
+
+## 3. 历史线索及待核事项
+
+- CHECK-01：EXE 文件名注入配置是否在全部入口均被明确阻断；验证强制配置不被覆盖，区别于禁止解析文件名。
+- CHECK-02：CLI/IPC/配置导入的永久密码修改与其他管理限制是否在所有分支均阻断。不要仅根据 UI 隐藏判定。
+- CHECK-03：连接管理器隐藏的精确启用条件、例外和后台连接提示行为。
+- CHECK-04：早期 1.4.9 每个小版本的引入时间、安装细节和历史废弃项尚未逐提交审计。
+- CHECK-05：旁路由和多网卡环境真实 IP 选择、官方客户端互操作需要实机验收；不得将目标要求当作已解决所有网络场景。
+- CHECK-06：R9 构建、Secret 配置、服务器联调、实际 Windows 验收以及最终 Stable 状态须独立确认。
+
+已废弃或被取代：早期关闭 LAN discovery 的策略不再作为当前目标；R3 更新入口跳转管理诊断已被 R4 普通用户直接检查取代；R5 大蓝色更新按钮已被 R6 底部文字入口取代；R5/R6 单一窗口尺寸已被 R7 双模式尺寸取代。不得在迁移时恢复这些旧行为。
+
+## 4. 版本里程碑
+
+| 版本 | Build | 主要变化 |
+|---|---:|---|
+| 1.4.9 系列 | 历史待核 | 私有服务、凭证、服务、安装及管理策略逐步形成 |
+| 1.5.0-R1 | 1014 | LAN/IP 直连及 Managed 更新基线 |
+| 1.5.1-R1 | 1015 | 官方迁移、显示默认值、Windows 版本识别 |
+| 1.5.3-R1 | 1016 | 官方 1.5.3 迁移，保留定制链路 |
+| 1.5.3-R2 | 1017 | 手动检查更新调度及反馈 |
+| 1.5.3-R3 | 1018 | CatDesk 品牌、首页、监听入口密码隔离 |
+| 1.5.3-R4 | 1019 | 紧凑首页、真实状态、普通用户更新检查 |
+| 1.5.3-R5 | 1020 | 固定窗口、移除刷新按钮 |
+| 1.5.3-R6 | 1021 | 侧边栏、更新文字入口及页面样式 |
+| 1.5.3-R7 | 1022 | 双模式窗口、同行连接表单 |
+| 1.5.3-R8 | 1023 | 用户批准的正式发布，保留 R7 行为 |
+| 1.5.3-R9 | 1024 | API Token 认证候选，不自动晋升 Stable |
+
+## 5. 每次上游升级与发版必做
+
+- [ ] 确定官方 tag/SHA、前一 CatDesk 基线 SHA 和新分支；从官方源码迁移定制差异，不盲目覆盖旧树。
+- [ ] 检查本清单所有编号；对每个项目标记通过、失败、未执行、不适用（须理由）或待核。任何设计变更须明确批准。
+- [ ] 核查私有服务器、密码权限、MSI 卸载保护、Token（如适用）及日志/凭证泄露；发现安全回归阻止发版。
+- [ ] 执行相关 Rust 单元/回归测试、修改范围 Flutter analyze、Windows x64 MSI CI；核对版本/Build/source SHA/产物哈希及大小。
+- [ ] 在 Windows 10/11 上实测干净安装、覆盖升级、重启服务、密码覆盖、授权卸载、用户管理模式和独立会话窗口。
+- [ ] 实测 ID/P2P/强制 Relay、IP:21118、LAN 双向发现、多网卡、文件/终端、剪贴板、屏幕捕获、请求批准、IPC、端口转发及官方客户端互操作。
+- [ ] 实测更新慢请求、错误证书/哈希、fallback、rollout、活动会话延迟安装、真实结果时间及新旧版本兼容。
+- [ ] R9 及后续版本执行 API-01–08；服务端兼容、Token 错误、401/403/429、nonce、证书、重定向、无匿名回退均需验证。
+- [ ] 实测首页与管理模式布局、DPI、显示器切换、会话锁及恢复、浅深主题；检查简中/繁中/英文。
+- [ ] 完整 Review 实际 diff、测试日志和 MSI；未执行的测试如实记录，不能标记通过。
+- [ ] 用户验收通过并明确批准后才发布不可变 Release 并晋升 Stable；之前版本和 manifest 保持不变。
+- [ ] 更新本文件与版本专用说明，保存证据及未解决风险。
+
+### 验收记录模板
+
+每次版本单独在版本说明记录：版本 / Build / 上游 SHA / CatDesk SHA / 功能编号 / 结果（PASS、FAIL、NOT RUN、N/A）/ 测试环境 / 日志或 Actions 链接 / 测试者与日期 / 风险及用户批准。CI 编译成功不等于 Windows 实机验收通过。
+
+## 6. 维护规则与资料
+
+1. 每次新增、修复、删除或改变功能，同步更新矩阵对应编号、实现位置、验收条件和里程碑；编号不随排序变化。
+2. 正式版与候选版分开记录；仅在明确批准且正式发布经核实后调整正式基线。
+3. 代码、版本说明与清单不一致时先记录差异，定位实际行为，不擅自宣称已修复；旧策略迁移须显式记录。
+4. 不记录任何真实永久密码、管理密码、API Token 或私密部署参数。源码位置为导航，不是逐行安全审计。
+5. 本次初始盘点依据官方 SHA 对比、R8/R9 相关源码片段及以下仓库文档；尚未执行完整逐行审计或新一轮实机回归。
+
+- [1.5.1 migration](docs/managed-1.5.1-migration.md)
+- [1.5.3 migration](docs/managed-1.5.3-migration.md)
+- [MSI command-line install](docs/managed-r10-install.md)
+- [R2 update check](docs/managed-1.5.3-r2-update-check.md)
+- [R3 CatDesk](docs/managed-1.5.3-r3-catdesk.md)
+- [R4 UI/update](docs/managed-1.5.3-r4-ui-update.md)
+- [R5 UI polish](docs/managed-1.5.3-r5-ui-polish.md)
+- [R6 layout](docs/managed-1.5.3-r6-layout.md)
+- [R7 compact window](docs/managed-1.5.3-r7-compact-window.md)
+- [R8 release](docs/managed-1.5.3-R8-release.md)
+- [R9 API token](docs/managed-1.5.3-R9-api-token.md)
