@@ -579,10 +579,11 @@ jobs:
 
       - name: Publish immutable CatDesk Release
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.CATDESK_RELEASE_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then echo "CATDESK_RELEASE_TOKEN is not configured"; exit 1; fi
           TAG="managed-${MANAGED_VERSION}"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release already exists; verify identical assets without overwriting."
@@ -613,7 +614,7 @@ jobs:
 
       - name: Promote verified CatDesk Release to Stable
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.CATDESK_RELEASE_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
