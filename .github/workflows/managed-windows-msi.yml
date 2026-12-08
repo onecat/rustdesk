@@ -333,13 +333,15 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value "RUSTDESK_ADMIN_PASSWORD_HASH=$adminStorage"
           Add-Content -Path $env:GITHUB_ENV -Value "RUSTDESK_ADMIN_PASSWORD_SALT=$adminSalt"
 
-      - name: Test R11 asset inventory and native Windows APIs
+      - name: Test R9-R11 managed API, telemetry and native inventory
         shell: pwsh
         env:
           CATDESK_API_TOKEN: ${{ secrets.CATDESK_API_TOKEN }}
         run: |
-          cargo test --locked --release --lib --features hwcodec,vram,flutter managed_assets::tests -- --test-threads=1
-          if ($LASTEXITCODE -ne 0) { throw "R11 asset inventory tests failed" }
+          foreach ($suite in @("hbbs_http::managed_api::tests", "managed_config::managed_telemetry_tests", "managed_config::managed_windows_version_tests", "managed_assets::tests")) {
+            cargo test --locked --release --lib --features hwcodec,vram,flutter $suite -- --test-threads=1
+            if ($LASTEXITCODE -ne 0) { throw "Managed tests failed: $suite" }
+          }
 
       - name: Build RustDesk x64
         shell: pwsh
