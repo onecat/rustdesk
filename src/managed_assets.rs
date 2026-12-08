@@ -1,17 +1,17 @@
 //! Low-frequency, Windows-only asset inventory. No shell processes or live
-//! performance sampling. A single bounded-in-flight collector is isolated
-//! from the heartbeat and remote-session threads.
+//! performance sampling. At most one worker per asset group, isolated from
+//! heartbeat and remote-session threads; a stalled provider cannot spawn more.
 use serde_json::{json, Map, Value};
 use std::{
-    sync::mpsc::{self, Receiver, TryRecvError},
+    cell::Cell,
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
-use hbb_common::{log, sysinfo::{Disks, System}};
-use std::os::windows::ffi::OsStrExt;
+use hbb_common::{log, sysinfo::System};
 use windows::{
     core::{BSTR, PCWSTR},
     Win32::{
-        Storage::FileSystem::GetDriveTypeW,
+        Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives},
         System::{
             Com::{
                 CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CoTaskMemFree,
@@ -22,7 +22,7 @@ use windows::{
                 VariantToUInt64, VARIANT, VT_EMPTY, VT_NULL},
             Wmi::{IWbemClassObject, IWbemContext, IWbemLocator, IWbemServices,
                 WbemLocator, WBEM_GENERIC_FLAG_TYPE, WBEM_FLAG_FORWARD_ONLY,
-                WBEM_FLAG_RETURN_IMMEDIATELY},
+                WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_S_FALSE, WBEM_S_TIMEDOUT},
         },
     },
 };
@@ -30,24 +30,29 @@ use windows::{
 const STATIC_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const DYNAMIC_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const FORCE_INTERVAL: Duration = Duration::from_secs(60);
+const FAILED_STATIC_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const FAILED_DYNAMIC_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const MAX_ROWS: usize = 64;
 const MAX_TEXT: usize = 256;
 const MAX_SECTION_BYTES: usize = 64 * 1024;
 
 #[derive(Default)]
 pub(crate) struct AssetInventory {
-    hardware: Option<Value>,
-    dynamic: Option<Value>,
-    last_static: Option<Instant>,
-    last_dynamic: Option<Instant>,
-    running: Option<Receiver<Collected>>,
+    hardware: Collector,
+    dynamic: Collector,
     pending: bool,
     force: bool,
 }
 
-struct Collected {
-    hardware: Option<Value>,
-    dynamic: Value,
+type Snapshot = (Value, bool);
+
+#[derive(Default)]
+struct Collector {
+    snapshot: Option<Value>,
+    last_started: Option<Instant>,
+    next_due: Option<Instant>,
+    retry_at: Option<Instant>,
+    running: Option<JoinHandle<Snapshot>>,
 }
 
 fn due(last: Option<Instant>, now: Instant, interval: Duration) -> bool {
@@ -62,52 +67,74 @@ fn replace_if_changed(target: &mut Option<Value>, next: Value) -> bool {
     true
 }
 
+impl Collector {
+    fn can_start(&self, now: Instant, force: bool) -> bool {
+        self.running.is_none()
+            && self.retry_at.map_or(true, |at| now >= at)
+            && (self.next_due.map_or(true, |at| now >= at)
+                || (force && due(self.last_started, now, FORCE_INTERVAL)))
+    }
+
+    fn record_result(&mut self, now: Instant, result: Option<Snapshot>,
+        interval: Duration, retry: Duration) -> bool {
+        let (changed, complete) = match result {
+            Some((value, complete)) => {
+                let value = bounded_section(value);
+                let complete = complete && !value.is_null();
+                // Explicit null means unknown, not deletion; retain prior
+                // server-side values per API contract. No fabricated freshness.
+                (replace_if_changed(&mut self.snapshot, value), complete)
+            }
+            None => (false, false), // A worker failure is not a new observation.
+        };
+        self.next_due = Some(now + if complete { interval } else { retry });
+        self.retry_at = if complete { None } else { Some(now + retry) };
+        changed
+    }
+
+    fn tick(&mut self, now: Instant, force: bool, interval: Duration,
+        retry: Duration, name: &str, collect: fn() -> Snapshot) -> bool {
+        let mut changed = false;
+        if self.running.as_ref().map_or(false, |worker| worker.is_finished()) {
+            if let Some(worker) = self.running.take() {
+                let result = match worker.join() {
+                    Ok(value) => Some(value),
+                    Err(_) => {
+                        log::warn!("CatDesk asset worker failed");
+                        None
+                    }
+                };
+                changed = self.record_result(now, result, interval, retry);
+            }
+        }
+        if self.can_start(now, force) {
+            self.last_started = Some(now);
+            match std::thread::Builder::new().name(name.to_owned()).spawn(collect) {
+                Ok(worker) => self.running = Some(worker),
+                Err(_) => {
+                    log::warn!("CatDesk asset worker could not start");
+                    self.record_result(now, None, interval, retry);
+                }
+            }
+        }
+        changed
+    }
+}
+
 impl AssetInventory {
     pub(crate) fn request_refresh(&mut self) {
         self.force = true;
     }
 
-    /// Never wait for a provider, never start another worker while one is alive.
+    /// Poll only completed threads; never wait on a live provider. Independent
+    /// bounded groups keep disk/network refresh working even if WMI stalls.
     pub(crate) fn tick(&mut self) {
-        if let Some(rx) = self.running.as_ref() {
-            match rx.try_recv() {
-                Ok(result) => {
-                    self.running = None;
-                    if let Some(hardware) = result.hardware {
-                        self.pending |= replace_if_changed(&mut self.hardware, hardware);
-                    }
-                    self.pending |= replace_if_changed(&mut self.dynamic, result.dynamic);
-                }
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => {
-                    self.running = None;
-                    log::warn!("CatDesk asset collector ended without a result");
-                }
-            }
-        }
         let now = Instant::now();
         let force = std::mem::take(&mut self.force);
-        let static_due = due(self.last_static, now, STATIC_INTERVAL)
-            || (force && due(self.last_static, now, FORCE_INTERVAL));
-        let dynamic_due = due(self.last_dynamic, now, DYNAMIC_INTERVAL)
-            || (force && due(self.last_dynamic, now, FORCE_INTERVAL));
-        if !static_due && !dynamic_due {
-            return;
-        }
-        if static_due {
-            self.last_static = Some(now);
-        }
-        self.last_dynamic = Some(now);
-        let (tx, rx) = mpsc::sync_channel(1);
-        match std::thread::Builder::new().name("catdesk-assets".to_owned()).spawn(move || {
-            // Collect inexpensive changing fields before optional slow WMI.
-            let dynamic = bounded_section(collect_dynamic());
-            let hardware = static_due.then(|| bounded_section(collect_static()));
-            let _ = tx.send(Collected { hardware, dynamic });
-        }) {
-            Ok(_) => self.running = Some(rx),
-            Err(_) => log::warn!("CatDesk asset collector could not start"),
-        }
+        self.pending |= self.dynamic.tick(now, force, DYNAMIC_INTERVAL,
+            FAILED_DYNAMIC_INTERVAL, "catdesk-assets-dynamic", collect_dynamic);
+        self.pending |= self.hardware.tick(now, force, STATIC_INTERVAL,
+            FAILED_STATIC_INTERVAL, "catdesk-assets-hardware", collect_static);
     }
 
     pub(crate) fn needs_upload(&self) -> bool {
@@ -115,14 +142,15 @@ impl AssetInventory {
     }
 
     pub(crate) fn append_to(&self, target: &mut Value) {
-        if self.hardware.is_none() && self.dynamic.is_none() {
+        if self.hardware.snapshot.is_none() && self.dynamic.snapshot.is_none() {
             return;
         }
-        target["asset_inventory"] = json!({
+        let Some(target) = target.as_object_mut() else { return; };
+        target.insert("asset_inventory".to_owned(), json!({
             "schema": 1,
-            "hardware": self.hardware.as_ref(),
-            "dynamic": self.dynamic.as_ref(),
-        });
+            "hardware": self.hardware.snapshot.as_ref(),
+            "dynamic": self.dynamic.snapshot.as_ref(),
+        }));
     }
 
     pub(crate) fn uploaded(&mut self) {
@@ -140,15 +168,15 @@ fn bounded_section(value: Value) -> Value {
 }
 
 fn text(value: &str) -> Option<String> {
-    let value = value.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+    let value: String = value.chars().filter(|c| !c.is_control()).take(MAX_TEXT).collect();
+    let value = value.trim();
     if value.is_empty() || matches!(value.to_ascii_lowercase().as_str(),
         "unknown" | "none" | "n/a" | "not specified" | "not applicable" |
         "default string" | "to be filled by o.e.m." | "system serial number" |
         "system product name" | "system manufacturer" | "no asset tag") {
         return None;
     }
-    Some(value.chars().filter(|c| !c.is_control()).take(MAX_TEXT).collect::<String>())
-        .filter(|s| !s.is_empty())
+    Some(value.to_owned())
 }
 
 fn normalized_uuid(raw: &str) -> Option<String> {
@@ -241,23 +269,33 @@ fn property(row: &IWbemClassObject, name: &str, kind: Kind) -> Value {
 // All WQL and field names are constants, never taken from a server response.
 fn query(service: Option<&IWbemServices>, class: &str, fields: &[Field],
     filter: &str, deadline: Instant) -> Option<Vec<Value>> {
-    if Instant::now() >= deadline { return None; }
     let service = service?;
+    let deadline = deadline.min(Instant::now() + Duration::from_secs(8));
+    if Instant::now() >= deadline { return None; }
     let columns = fields.iter().map(|f| f.0).collect::<Vec<_>>().join(",");
     let sql = format!("SELECT {columns} FROM {class}{filter}");
     unsafe {
         let enumerator = service.ExecQuery(&BSTR::from("WQL"), &BSTR::from(sql.as_str()),
             WBEM_GENERIC_FLAG_TYPE(WBEM_FLAG_FORWARD_ONLY.0 | WBEM_FLAG_RETURN_IMMEDIATELY.0),
             None::<&IWbemContext>).ok()?;
+        CoSetProxyBlanket(&enumerator, 10, 0, PCWSTR::null(), RPC_C_AUTHN_LEVEL_CALL,
+            RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE).ok()?;
         let mut result = Vec::new();
         loop {
-            if Instant::now() >= deadline { return None; }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() { return None; }
             let mut rows: [Option<IWbemClassObject>; 1] = [None];
             let mut count = 0;
-            let hr = enumerator.Next(2500, &mut rows, &mut count);
-            if hr.is_err() { return None; }
+            let timeout = remaining.as_millis().clamp(1, 2500) as i32;
+            let hr = enumerator.Next(timeout, &mut rows, &mut count);
+            if hr.is_err() || count > 1 { return None; }
             if count == 0 {
-                if hr.0 == 1 { break; } // WBEM_S_FALSE: complete, not a timeout.
+                if hr.0 == WBEM_S_FALSE.0 { break; }
+                if hr.0 == WBEM_S_TIMEDOUT.0 {
+                    // A temporarily slow provider is not an empty inventory.
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
                 return None;
             }
             if result.len() >= MAX_ROWS { return None; }
@@ -267,6 +305,7 @@ fn query(service: Option<&IWbemServices>, class: &str, fields: &[Field],
                 object.insert(output.to_owned(), property(&row, name, kind));
             }
             result.push(Value::Object(object));
+            if hr.0 == WBEM_S_FALSE.0 { break; }
         }
         // Stable order prevents provider enumeration order causing uploads.
         result.sort_by_cached_key(|row| row.to_string());
@@ -297,7 +336,7 @@ fn device_type(system: &Value, model: &Value) -> Value {
     }
 }
 
-fn collect_static() -> Value {
+fn collect_static() -> Snapshot {
     let mut sys = System::new();
     sys.refresh_cpu();
     sys.refresh_memory();
@@ -316,7 +355,12 @@ fn collect_static() -> Value {
     let connection = connect_wmi();
     let service = connection.as_ref().map(|conn| &conn.service);
     let deadline = Instant::now() + Duration::from_secs(60);
-    let q = |class: &str, fields: &[Field], filter: &str| query(service, class, fields, filter, deadline);
+    let complete = Cell::new(service.is_some());
+    let q = |class: &str, fields: &[Field], filter: &str| {
+        let result = query(service, class, fields, filter, deadline);
+        if result.is_none() { complete.set(false); }
+        result
+    };
     let cs = first(q("Win32_ComputerSystem", &[
         ("Manufacturer", "manufacturer", Text), ("Model", "model", Text),
         ("PCSystemType", "pc_system_type", Number), ("Domain", "domain", Text),
@@ -377,7 +421,7 @@ fn collect_static() -> Value {
             *name = name.replacen("Windows 10", "Windows 11", 1);
         }
     }
-    json!({
+    let snapshot = json!({
         "manufacturer": pick(&cs["manufacturer"], registry_string(bios_reg.as_ref(), "SystemManufacturer")),
         "model": model, "serial_number": serial,
         "hardware_uuid": product["hardware_uuid"].as_str().and_then(normalized_uuid),
@@ -392,27 +436,41 @@ fn collect_static() -> Value {
         "os_display_version": display, "os_install_date": install_date,
         "os_arch": os["architecture"], "os_language": os["language"],
         "os_activated": activated, "domain": cs["domain"], "domain_joined": cs["domain_joined"],
-    })
+    });
+    (snapshot, complete.get())
 }
 
-fn collect_dynamic() -> Value {
-    let mut disks = Disks::new();
-    disks.refresh_list();
-    disks.refresh();
+// Enumerate drive letters first, then query capacity only for fixed local
+// drives. No opening physical disks, no WMI disk scan for changing free space.
+fn collect_volumes() -> (Value, bool) {
+    let mask = unsafe { GetLogicalDrives() };
+    if mask == 0 { return (Value::Null, false); }
     let mut volumes = Vec::new();
-    for disk in disks.list() {
-        let path = disk.mount_point();
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-        // DRIVE_FIXED = 3. Exclude network and removable drives.
-        if unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) } != 3 { continue; }
+    let mut complete = true;
+    for i in 0..26 {
+        if mask & (1u32 << i) == 0 { continue; }
+        let letter = b'A' + i as u8;
+        let path = [letter as u16, b':' as u16, b'\\' as u16, 0];
+        // DRIVE_FIXED = 3. Never request capacity of remote/removable media.
+        if unsafe { GetDriveTypeW(PCWSTR(path.as_ptr())) } != 3 { continue; }
+        let mut total = 0u64;
+        let mut free = 0u64;
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(PCWSTR(path.as_ptr()), Some(&mut free),
+                Some(&mut total), None)
+        }.is_ok() && total > 0 && free <= total;
+        complete &= ok;
         volumes.push(json!({
-            "mount": path.to_string_lossy(), "total_bytes": disk.total_space(),
-            "free_bytes": disk.available_space(),
+            "mount": format!("{}:\\", char::from(letter)),
+            "total_bytes": ok.then_some(total),
+            "free_bytes": ok.then_some(free),
         }));
-        if volumes.len() > MAX_ROWS { break; }
     }
-    volumes.sort_by_cached_key(|v| v.to_string());
-    let volumes = (volumes.len() <= MAX_ROWS).then_some(volumes);
+    (json!(volumes), complete)
+}
+
+fn collect_dynamic() -> Snapshot {
+    let (volumes, mut complete) = collect_volumes();
     let default_gateway = default_net::get_default_gateway().ok().map(|g| g.ip_addr.to_string());
     let mut adapters = Vec::new();
     for interface in default_net::get_interfaces() {
@@ -436,8 +494,9 @@ fn collect_dynamic() -> Value {
         if adapters.len() > MAX_ROWS { break; }
     }
     adapters.sort_by_cached_key(|v| v.to_string());
-    let adapters = (adapters.len() <= MAX_ROWS).then_some(adapters);
-    json!({"volumes": volumes, "network_adapters": adapters, "default_gateway": default_gateway})
+    let adapters = (!adapters.is_empty() && adapters.len() <= MAX_ROWS).then_some(adapters);
+    complete &= adapters.is_some();
+    (json!({"volumes": volumes, "network_adapters": adapters, "default_gateway": default_gateway}), complete)
 }
 
 #[cfg(test)]
@@ -456,7 +515,7 @@ mod tests {
     fn snapshot_only_marks_changes_and_ack_clears_pending() {
         let mut state = AssetInventory::default();
         assert!(!state.needs_upload());
-        state.pending |= replace_if_changed(&mut state.hardware, json!({"model":"A"}));
+        state.pending |= replace_if_changed(&mut state.hardware.snapshot, json!({"model":"A"}));
         assert!(state.needs_upload());
         let mut target = json!({"version":"1.5.3", "id":"123"});
         state.append_to(&mut target);
@@ -464,8 +523,8 @@ mod tests {
         assert_eq!(target["asset_inventory"]["hardware"]["model"], "A");
         assert!(target["asset_inventory"]["dynamic"].is_null());
         state.uploaded();
-        assert!(!replace_if_changed(&mut state.hardware, json!({"model":"A"})));
-        assert!(replace_if_changed(&mut state.hardware, json!({"model":"B"})));
+        assert!(!replace_if_changed(&mut state.hardware.snapshot, json!({"model":"A"})));
+        assert!(replace_if_changed(&mut state.hardware.snapshot, json!({"model":"B"})));
     }
     #[test]
     fn refresh_throttled_and_sections_bounded() {
@@ -474,5 +533,36 @@ mod tests {
         assert!(!due(Some(now), now, FORCE_INTERVAL));
         assert!(due(Some(now), now + FORCE_INTERVAL, FORCE_INTERVAL));
         assert!(bounded_section(json!({"data":"x".repeat(MAX_SECTION_BYTES)})).is_null());
+    }
+
+    #[test]
+    fn failed_worker_keeps_snapshot_and_backs_off_even_if_forced() {
+        let now = Instant::now();
+        let mut state = Collector::default();
+        state.snapshot = Some(json!({"model":"A"}));
+        assert!(!state.record_result(now, None, STATIC_INTERVAL, FAILED_STATIC_INTERVAL));
+        assert_eq!(state.snapshot, Some(json!({"model":"A"})));
+        assert!(!state.can_start(now + FORCE_INTERVAL, true));
+        assert!(state.can_start(now + FAILED_STATIC_INTERVAL, false));
+    }
+
+    #[test]
+    fn partial_observation_retries_without_claiming_fresh_values() {
+        let now = Instant::now();
+        let mut state = Collector::default();
+        assert!(state.record_result(now, Some((json!({"serial_number":null}), false)),
+            STATIC_INTERVAL, FAILED_STATIC_INTERVAL));
+        assert_eq!(state.snapshot, Some(json!({"serial_number":null})));
+        assert!(!state.can_start(now + FORCE_INTERVAL, true));
+        assert!(state.can_start(now + FAILED_STATIC_INTERVAL, false));
+    }
+
+    #[test]
+    fn append_does_not_panic_or_overwrite_non_object() {
+        let mut state = AssetInventory::default();
+        state.hardware.snapshot = Some(json!({"model":"A"}));
+        let mut target = json!("unexpected");
+        state.append_to(&mut target);
+        assert_eq!(target, json!("unexpected"));
     }
 }
