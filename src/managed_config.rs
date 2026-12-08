@@ -6,8 +6,8 @@ use hbb_common::{
 };
 use std::{collections::HashMap, net::Ipv4Addr, sync::Mutex};
 
-pub(crate) const MANAGED_VERSION: &str = "1.5.3-R9";
-pub(crate) const MANAGED_BUILD: u64 = 1024;
+pub(crate) const MANAGED_VERSION: &str = "1.5.3-R10";
+pub(crate) const MANAGED_BUILD: u64 = 1025;
 pub(crate) const MANAGED_UPDATE_MANIFEST_BASE: &str =
     "https://github.com/onecat/rustdesk/releases/download/managed-update";
 pub(crate) const MANAGED_GITHUB_FALLBACK_PREFIX: &str = "https://gh.catmak.name/";
@@ -103,6 +103,114 @@ pub(crate) fn managed_system_info_json(refresh_disk: bool) -> String {
         "disk_available": disk_available,
     })
     .to_string()
+}
+
+/// Device telemetry is cached by the sync loop, not by remote session workers.
+/// Refresh at most once per minute; both sysinfo and heartbeat use the snapshot.
+#[cfg(target_os = "windows")]
+#[derive(Default)]
+pub(crate) struct ManagedTelemetry {
+    snapshot: Option<(std::time::Instant, serde_json::Value)>,
+}
+
+#[cfg(target_os = "windows")]
+impl ManagedTelemetry {
+    pub(crate) fn append_to(&mut self, target: &mut serde_json::Value) {
+        let Some(target) = target.as_object_mut() else {
+            return;
+        };
+        let stale = self.snapshot.as_ref().map_or(true, |(at, _)| {
+            at.elapsed() >= std::time::Duration::from_secs(60)
+        });
+        if stale {
+            let snapshot = collect_managed_telemetry();
+            self.snapshot = Some((std::time::Instant::now(), snapshot));
+        }
+        if let Some((_, snapshot)) = self.snapshot.as_ref() {
+            if let Some(fields) = snapshot.as_object() {
+                target.extend(fields.clone());
+            }
+        }
+    }
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn valid_telemetry_ipv4(ip: Ipv4Addr) -> bool {
+    !ip.is_loopback()
+        && !ip.is_unspecified()
+        && !ip.is_multicast()
+        && !ip.is_link_local()
+        && ip != Ipv4Addr::BROADCAST
+        && ip.octets()[0] != 0
+}
+
+#[cfg(target_os = "windows")]
+fn telemetry_network() -> (Option<String>, Option<String>) {
+    // Prefer the OS default interface; if unavailable, use a deterministic
+    // private-first fallback. Never pair an IP with another interface's MAC.
+    fn select(interface: default_net::interface::Interface) -> Option<(Ipv4Addr, Option<String>)> {
+        let ip = interface
+            .ipv4
+            .iter()
+            .map(|entry| entry.addr)
+            .filter(|ip| valid_telemetry_ipv4(*ip))
+            .min_by_key(|ip| (!ip.is_private(), u32::from(*ip)))?;
+        let mac = interface.mac_addr.map(|value| value.address()).filter(|value| {
+            !value.is_empty()
+                && value != "00:00:00:00:00:00"
+                && !value.eq_ignore_ascii_case("ff:ff:ff:ff:ff:ff")
+        });
+        Some((ip, mac))
+    }
+
+    let selected = default_net::get_default_interface()
+        .ok()
+        .and_then(select)
+        .or_else(|| {
+            default_net::get_interfaces()
+                .into_iter()
+                .filter_map(select)
+                .min_by_key(|(ip, mac)| (!ip.is_private(), mac.is_none(), u32::from(*ip)))
+        });
+    match selected {
+        Some((ip, mac)) => (Some(ip.to_string()), mac),
+        None => (None, None),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn telemetry_service_running() -> Option<bool> {
+    use windows_service::{
+        service::{ServiceAccess, ServiceState},
+        service_manager::{ServiceManager, ServiceManagerAccess},
+    };
+
+    // A failed SCM query is unknown, not a confirmed stopped service.
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).ok()?;
+    let service = manager.open_service(crate::get_app_name(), ServiceAccess::QUERY_STATUS).ok()?;
+    let status = service.query_status().ok()?;
+    Some(status.current_state == ServiceState::Running)
+}
+
+#[cfg(target_os = "windows")]
+fn collect_managed_telemetry() -> serde_json::Value {
+    let (local_ip, mac_address) = telemetry_network();
+    let (os_build, os_ubr) = read_managed_windows_version()
+        .map(|(_, build, _, ubr)| (build.parse::<u32>().ok().filter(|n| *n > 0), ubr))
+        .unwrap_or((None, None));
+    serde_json::json!({
+        "client_name": "CatDesk",
+        "managed_version": MANAGED_VERSION,
+        "managed_build": MANAGED_BUILD,
+        "local_ip": local_ip,
+        "mac_address": mac_address,
+        "arch": std::env::consts::ARCH,
+        "os_build": os_build,
+        "os_ubr": os_ubr,
+        "uptime": System::new().uptime(),
+        "service_running": telemetry_service_running(),
+        "installed": crate::platform::windows::is_installed(),
+    })
 }
 
 fn valid_managed_lan_ipv4(value: &str) -> Option<String> {
@@ -551,7 +659,7 @@ fn format_managed_windows_version(
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn managed_windows_version() -> String {
+fn read_managed_windows_version() -> Option<(String, String, String, Option<u32>)> {
     use winreg::{
         enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY},
         RegKey,
@@ -562,7 +670,7 @@ pub(crate) fn managed_windows_version() -> String {
         r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
         KEY_READ | KEY_WOW64_64KEY,
     ) else {
-        return String::new();
+        return None;
     };
     let product: String = key.get_value("ProductName").unwrap_or_default();
     let build: String = key
@@ -570,8 +678,17 @@ pub(crate) fn managed_windows_version() -> String {
         .or_else(|_| key.get_value("CurrentBuild"))
         .unwrap_or_default();
     let display: String = key.get_value("DisplayVersion").unwrap_or_default();
-    let ubr: u32 = key.get_value("UBR").unwrap_or_default();
-    format_managed_windows_version(&product, &build, &display, ubr)
+    let ubr: Option<u32> = key.get_value("UBR").ok();
+    Some((product, build, display, ubr))
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn managed_windows_version() -> String {
+    read_managed_windows_version()
+        .map(|(product, build, display, ubr)| {
+            format_managed_windows_version(&product, &build, &display, ubr.unwrap_or_default())
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -601,5 +718,38 @@ mod managed_windows_version_tests {
             format_managed_windows_version("Windows Server 2022 Datacenter", "20348", "", 0),
             "Windows Server 2022 Datacenter (Build 20348)"
         );
+    }
+}
+
+#[cfg(test)]
+mod managed_telemetry_tests {
+    use super::*;
+
+    #[test]
+    fn telemetry_excludes_unusable_ipv4_addresses() {
+        for ip in ["0.0.0.0", "127.0.0.1", "169.254.1.2", "224.0.0.1", "255.255.255.255"] {
+            assert!(!valid_telemetry_ipv4(ip.parse().unwrap()));
+        }
+        for ip in ["10.0.0.12", "192.168.1.42", "172.16.1.2", "203.0.113.42"] {
+            assert!(valid_telemetry_ipv4(ip.parse().unwrap()));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn cached_telemetry_preserves_native_fields_and_nulls() {
+        let mut telemetry = ManagedTelemetry {
+            snapshot: Some((std::time::Instant::now(), serde_json::json!({
+                "client_name": "CatDesk", "managed_version": MANAGED_VERSION,
+                "managed_build": MANAGED_BUILD, "local_ip": null, "service_running": null,
+            }))),
+        };
+        let mut target = serde_json::json!({"version": "1.5.3", "id": "123456789"});
+        telemetry.append_to(&mut target);
+        assert_eq!(target["version"], "1.5.3");
+        assert_eq!(target["id"], "123456789");
+        assert_eq!(target["managed_build"], serde_json::json!(MANAGED_BUILD));
+        assert!(target["local_ip"].is_null());
+        assert!(target["service_running"].is_null());
     }
 }
