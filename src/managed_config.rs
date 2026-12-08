@@ -128,7 +128,10 @@ impl ManagedTelemetry {
         }
         if let Some((_, snapshot)) = self.snapshot.as_ref() {
             if let Some(fields) = snapshot.as_object() {
-                target.extend(fields.clone());
+                // A telemetry extension must not overwrite existing native keys.
+                for (key, value) in fields {
+                    target.entry(key.clone()).or_insert_with(|| value.clone());
+                }
             }
         }
     }
@@ -144,38 +147,37 @@ fn valid_telemetry_ipv4(ip: Ipv4Addr) -> bool {
         && ip.octets()[0] != 0
 }
 
-#[cfg(target_os = "windows")]
-fn telemetry_network() -> (Option<String>, Option<String>) {
-    // Prefer the OS default interface; if unavailable, use a deterministic
-    // private-first fallback. Never pair an IP with another interface's MAC.
-    fn select(interface: default_net::interface::Interface) -> Option<(Ipv4Addr, Option<String>)> {
-        let ip = interface
-            .ipv4
-            .iter()
-            .map(|entry| entry.addr)
+#[cfg(any(test, target_os = "windows"))]
+fn select_telemetry_network(
+    default_index: Option<u32>,
+    adapters: &[serde_json::Value],
+) -> (Option<String>, Option<String>) {
+    // Prefer the active adapter on the local default route. Otherwise retain
+    // the R10 deterministic private-address/MAC fallback. Never mix adapters.
+    let selected = adapters.iter().filter_map(|adapter| {
+        let index = adapter["index"].as_u64().and_then(|n| u32::try_from(n).ok())?;
+        let ip = adapter["ipv4"].as_array()?.iter()
+            .filter_map(|v| v.as_str()?.parse::<Ipv4Addr>().ok())
             .filter(|ip| valid_telemetry_ipv4(*ip))
             .min_by_key(|ip| (!ip.is_private(), u32::from(*ip)))?;
-        let mac = interface.mac_addr.map(|value| value.address()).filter(|value| {
-            !value.is_empty()
-                && value != "00:00:00:00:00:00"
-                && !value.eq_ignore_ascii_case("ff:ff:ff:ff:ff:ff")
-        });
-        Some((ip, mac))
-    }
-
-    let selected = default_net::get_default_interface()
-        .ok()
-        .and_then(select)
-        .or_else(|| {
-            default_net::get_interfaces()
-                .into_iter()
-                .filter_map(select)
-                .min_by_key(|(ip, mac)| (!ip.is_private(), mac.is_none(), u32::from(*ip)))
-        });
+        let mac = adapter["mac_address"].as_str().filter(|mac| {
+            !mac.is_empty() && *mac != "00:00:00:00:00:00"
+                && !mac.eq_ignore_ascii_case("ff:ff:ff:ff:ff:ff")
+        }).map(str::to_owned);
+        Some((index, ip, mac))
+    }).min_by_key(|(index, ip, mac)| (
+        Some(*index) != default_index, !ip.is_private(), mac.is_none(), u32::from(*ip), *index
+    ));
     match selected {
-        Some((ip, mac)) => (Some(ip.to_string()), mac),
+        Some((_, ip, mac)) => (Some(ip.to_string()), mac),
         None => (None, None),
     }
+}
+
+#[cfg(target_os = "windows")]
+fn telemetry_network() -> (Option<String>, Option<String>) {
+    let (index, adapters) = crate::managed_assets::telemetry_adapters();
+    select_telemetry_network(index, &adapters)
 }
 
 #[cfg(target_os = "windows")]
@@ -207,7 +209,7 @@ fn collect_managed_telemetry() -> serde_json::Value {
         "arch": std::env::consts::ARCH,
         "os_build": os_build,
         "os_ubr": os_ubr,
-        "uptime": System::new().uptime(),
+        "uptime": unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000,
         "service_running": telemetry_service_running(),
         "installed": crate::platform::windows::is_installed(),
     })
@@ -735,6 +737,18 @@ mod managed_telemetry_tests {
         }
     }
 
+    #[test]
+    fn telemetry_prefers_route_and_never_mixes_mac() {
+        let adapters = vec![
+            serde_json::json!({"index":1,"ipv4":["192.168.1.10"],"mac_address":"02:11:22:33:44:55"}),
+            serde_json::json!({"index":2,"ipv4":["10.0.0.2","169.254.1.2"],"mac_address":null}),
+            serde_json::json!({"index":3,"ipv4":["127.0.0.1"],"mac_address":"02:aa:bb:cc:dd:ee"}),
+        ];
+        assert_eq!(select_telemetry_network(Some(2), &adapters), (Some("10.0.0.2".into()), None));
+        assert_eq!(select_telemetry_network(None, &adapters), (Some("192.168.1.10".into()), Some("02:11:22:33:44:55".into())));
+        assert_eq!(select_telemetry_network(Some(3), &[]), (None, None));
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn cached_telemetry_preserves_native_fields_and_nulls() {
@@ -744,10 +758,11 @@ mod managed_telemetry_tests {
                 "managed_build": MANAGED_BUILD, "local_ip": null, "service_running": null,
             }))),
         };
-        let mut target = serde_json::json!({"version": "1.5.3", "id": "123456789"});
+        let mut target = serde_json::json!({"version": "1.5.3", "id": "123456789", "client_name": "existing"});
         telemetry.append_to(&mut target);
         assert_eq!(target["version"], "1.5.3");
         assert_eq!(target["id"], "123456789");
+        assert_eq!(target["client_name"], "existing");
         assert_eq!(target["managed_build"], serde_json::json!(MANAGED_BUILD));
         assert!(target["local_ip"].is_null());
         assert!(target["service_running"].is_null());
