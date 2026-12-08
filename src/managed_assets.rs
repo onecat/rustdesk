@@ -571,10 +571,14 @@ fn collect_adapters() -> Option<Vec<Value>> {
         // All pointers originate from a successful local API call and must
         // remain within its live, aligned buffer.
         let row = unsafe { &*ptr };
+        let header = unsafe { row.Anonymous1.Anonymous };
+        if (header.Length as usize) < std::mem::size_of::<IP_ADAPTER_ADDRESSES_LH>() {
+            return None;
+        }
         ptr = row.Next;
         if row.IfType == 24 { continue; }
 
-        let index = unsafe { row.Anonymous1.Anonymous.IfIndex };
+        let index = header.IfIndex;
         let index = if index == 0 { row.Ipv6IfIndex } else { index };
         let mut name = Vec::new();
         for i in 0..MAX_TEXT {
@@ -719,6 +723,20 @@ mod tests {
         assert_eq!(ip_from_sockaddr(&v4), Some("10.1.2.3".parse().unwrap()));
         v4[4..8].copy_from_slice(&[127, 0, 0, 1]);
         assert_eq!(ip_from_sockaddr(&v4), None);
+    }
+
+    #[test]
+    fn native_local_inventory_smoke() {
+        let (volumes, _) = collect_volumes();
+        assert!(volumes.is_array(), "local volume enumeration unavailable");
+        assert!(collect_adapters().is_some(), "local adapter enumeration failed");
+        let conn = connect_wmi().expect("local WMI connection unavailable");
+        let rows = query(Some(&conn.service), "Win32_OperatingSystem",
+            &[("Caption", "name", Text)], "", Instant::now() + Duration::from_secs(20))
+            .expect("local read-only WMI query failed");
+        // Do not print actual device information in CI logs.
+        assert!(rows.iter().any(|r| r["name"].as_str().is_some()),
+            "local WMI returned no operating system caption");
     }
 
     #[test]
