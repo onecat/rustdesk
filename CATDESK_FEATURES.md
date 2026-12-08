@@ -6,7 +6,7 @@
 
 - 官方基线：RustDesk 1.5.3，`95cca3f661f635b3cc85c04935fe8d96d8f432ef`。
 - 正式版基线：CatDesk **1.5.3-R10 / Build 1025**，MSI revision 30001025；发布任务 [#69](https://github.com/onecat/rustdesk/actions/runs/48093142448) 已成功创建 Release、验证资产并回读 Stable manifest（100% rollout，非强制）。正式 Tag `managed-1.5.3-R10` 指向构建源码 `c7486d4c9d0b39b41a8a6384b78b719a92f01032`。
-- 历史候选：R9 / Build 1024 的 API 认证代码（`2adc5d8560401c6af37bf98066bb339ff25bdd56`）已合入 R10；当前没有新版本候选。R10 的 Windows MSI 构建和发布已验证，生产 API 联调和完整 Windows 实机回归未独立验证。
+- 开发候选：**1.5.3-R11 / Build 1026**，MSI revision 30001026；基于 R10 正式版及发布后文档，新增低频 Windows 资产清单，API V1.2。R10 仍为 Stable；R11 待 Windows CI、API 联调及实机验收，禁止自动晋升。
 - 初次盘点：2026-12-08。GitHub compare 对官方基线返回 R8 领先 53 个提交、51 个变更文件；R9 在本文档提交前领先 54 个提交。提交数/文件数不等于功能数。
 - 下文「基线」表示版本文档或相关源码所支持的保留要求，并非逐项实机测试结论；R8 功能基线保留于 R10，R9/R10 API 功能已随 R10 正式发布。「待核」表示已有历史线索但未获得充分证据，不得当作当前已实现功能。
 - 编号长期稳定，禁止复用已退役编号；表内同类行为可作为一个回归项，不按代码文件机械计数。除特别标明外，适用 Windows Managed 客户端。
@@ -142,6 +142,19 @@
 | API-10 | R10：追加 local_ip、mac_address、arch、os_build、os_ubr、uptime、service_running、installed；IP/MAC 同网卡，未知值 null | `src/managed_config.rs` | 多网卡、无网卡、注册表缺失、服务停止/无权限、安装/便携模式实测 |
 | API-11 | R10：同步线程缓存遥测快照 60 秒，原心跳节奏不变，不额外增加 HTTP 请求 | 同上；`src/hbbs_http/sync.rs` | 初次上报、60 秒缓存、变化后的心跳更新、CPU/内存开销与旧版本对比 |
 
+### AST — R11 Windows 资产管理（候选）
+
+| ID | 功能 / 保留行为 | 主要实现位置 | 回归验收 |
+|---|---|---|---|
+| AST-01 | 设备制造商、型号、序列号、硬件 UUID、类型和机箱资产标签 | `src/managed_assets.rs` | 物理机/VM/组装机、占位值和未知值 |
+| AST-02 | 结构化 CPU、内存容量及内存条信息；主板、BIOS 和显卡 | 同上 | 真实硬件配置、数值单位、多设备及缺失值 |
+| AST-03 | 物理磁盘、固定本地卷容量及剩余空间；两者分开 | 同上 | 多盘/分区、移动和网络盘排除、容量变化 |
+| AST-04 | Windows 产品/版本/安装日期/位数/语言/激活/域及工作组 | 同上 | Windows 10/11/Server、WMI 失败、不同激活状态 |
+| AST-05 | 多网卡 IP/MAC、适配器名称、类型和默认网关 | 同上 | 双栈、多网卡、VPN、无网关、字段同网卡 |
+| AST-06 | 独立低频采集 worker、静态 24h、动态 10min、主动刷新最短 60s | 同上；`src/hbbs_http/sync.rs` | 心跳及远程连接不阻塞；单在途 worker；失败不增长线程 |
+| AST-07 | 资产仅追加至 sysinfo，快照变化才主动上报，原确认及退避保持；V1.2 兼容旧客户端 | 同上；`docs/CATDESK_API_V1.2.md` | 首次补发、相同快照、变化、失败重试、主动刷新 |
+| AST-08 | 本地原生采集，限制数组/字符串/JSON 大小；不采集软件、密钥或实时性能数据 | 同上 | 超限/空值、无敏感正文日志及额外命令进程 |
+
 R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身份认证的替代品；服务端仍应限流、设备授权及容量限制。服务端改造不属于 R9 客户端提交范围。
 
 ## 3. 历史线索及待核事项
@@ -172,12 +185,13 @@ R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身�
 | 1.5.3-R8 | 1023 | 用户批准的正式发布，保留 R7 行为 |
 | 1.5.3-R9 | 1024 | API Token 认证候选，不自动晋升 Stable |
 | 1.5.3-R10 | 1025 | R9 认证及设备版本、网络、系统和服务遥测；已发布 Stable |
+| 1.5.3-R11 | 1026 | 低频 Windows 硬件资产快照、API V1.2；候选 |
 
 ### 构建任务维护策略（R10）
 
 - 仅保留 CatDesk Managed Windows x64 MSI 的目标分支自动测试构建和手动入口；正式发布仍需显式 `publish_release=true` 和用户批准。
 - `bridge.yml`、`third-party-RustDeskTempTopMostWindow.yml` 及其他 `workflow_call` 依赖保留。
-- `ci.yml`、`flutter-ci.yml`、`fdroid.yml`、`flutter-tag.yml`、`flutter-nightly.yml`、`update-webpki-roots.yml` 在 R10 分支仅保留手动入口；不得因上游版本迁移恢复 push/PR/tag/schedule 等无关自动触发。
+- `ci.yml`、`flutter-ci.yml`、`fdroid.yml`、`flutter-tag.yml`、`flutter-nightly.yml`、`update-webpki-roots.yml` 在 R10/R11 分支仅保留手动入口；不得因上游版本迁移恢复 push/PR/tag/schedule 等无关自动触发。
 - 主分支的 Stable reconcile 保留 release published/manual 触发；旧 release train 不自动触发。历史 workflow 记录和发布资产不删除。
 - 每次迁移检查默认分支与开发分支的工作流触发条件；核实 Actions 实际 run，不能用代码提交代替构建成功。
 
@@ -200,6 +214,8 @@ R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身�
 
 每次版本单独在版本说明记录：版本 / Build / 上游 SHA / CatDesk SHA / 功能编号 / 结果（PASS、FAIL、NOT RUN、N/A）/ 测试环境 / 日志或 Actions 链接 / 测试者与日期 / 风险及用户批准。CI 编译成功不等于 Windows 实机验收通过。
 
+- [ ] R11 及后续版本执行 AST-01–08；Windows MSI 编译、资产字段真实性、资源开销及生产 API V1.2 兼容性验收。
+
 ## 6. 维护规则与资料
 
 1. 每次新增、修复、删除或改变功能，同步更新矩阵对应编号、实现位置、验收条件和里程碑；编号不随排序变化。
@@ -221,3 +237,4 @@ R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身�
 - [R9 API token](docs/managed-1.5.3-R9-api-token.md)
 - [R10 API V1.1 telemetry extension](docs/CATDESK_API_V1.1.md)
 - [R10 正式发布记录](docs/managed-1.5.3-R10-release.md)
+- [R11 API V1.2 资产清单接口](docs/CATDESK_API_V1.2.md)
