@@ -528,18 +528,23 @@ fn adapter_type(value: u32) -> String {
 }
 
 // Query only the local routing table; no UDP/ARP probe is required.
-fn default_ipv4_gateway() -> Option<String> {
+fn default_ipv4_route() -> Option<MIB_IPFORWARDROW> {
     let mut route = MIB_IPFORWARDROW::default();
     if unsafe { GetBestRoute(0, None, &mut route) } != 0
         || route.dwForwardMask != 0 || route.dwForwardDest != 0 {
         return None;
     }
+    Some(route)
+}
+
+fn default_ipv4_gateway() -> Option<String> {
+    let route = default_ipv4_route()?;
     let ip = Ipv4Addr::from(route.dwForwardNextHop.to_ne_bytes());
     (!ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast()
         && ip != Ipv4Addr::BROADCAST).then(|| ip.to_string())
 }
 
-fn collect_adapters() -> Option<Vec<Value>> {
+fn collect_adapters(active_only: bool) -> Option<Vec<Value>> {
     // Windows recommends an initial 15 KiB buffer; cap growth and retries.
     let mut size = 15 * 1024u32;
     let mut buffer = Vec::<u64>::new();
@@ -576,7 +581,7 @@ fn collect_adapters() -> Option<Vec<Value>> {
             return None;
         }
         ptr = row.Next;
-        if row.IfType == 24 { continue; }
+        if row.IfType == 24 || (active_only && row.OperStatus.0 != 1) { continue; }
 
         let index = header.IfIndex;
         let index = if index == 0 { row.Ipv6IfIndex } else { index };
@@ -636,9 +641,15 @@ fn collect_adapters() -> Option<Vec<Value>> {
     Some(adapters)
 }
 
+// Reuse the same local-only adapter table for R10's single IP/MAC pair.
+pub(crate) fn telemetry_adapters() -> (Option<u32>, Vec<Value>) {
+    let index = default_ipv4_route().map(|route| route.dwForwardIfIndex);
+    (index, collect_adapters(true).unwrap_or_default())
+}
+
 fn collect_dynamic() -> Snapshot {
     let (volumes, complete) = collect_volumes();
-    let adapters = collect_adapters();
+    let adapters = collect_adapters(false);
     let complete = complete && adapters.is_some();
     (json!({
         "volumes": volumes,
@@ -729,7 +740,7 @@ mod tests {
     fn native_local_inventory_smoke() {
         let (volumes, _) = collect_volumes();
         assert!(volumes.is_array(), "local volume enumeration unavailable");
-        assert!(collect_adapters().is_some(), "local adapter enumeration failed");
+        assert!(collect_adapters(false).is_some(), "local adapter enumeration failed");
         let conn = connect_wmi().expect("local WMI connection unavailable");
         let rows = query(Some(&conn.service), "Win32_OperatingSystem",
             &[("Caption", "name", Text)], "", Instant::now() + Duration::from_secs(20))
