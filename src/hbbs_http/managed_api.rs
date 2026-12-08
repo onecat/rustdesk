@@ -81,7 +81,25 @@ mod windows {
     static SYNC_CLIENT: ClientCache = Mutex::new(None);
     static AUDIT_CLIENT: ClientCache = Mutex::new(None);
     static AUTH_COOLDOWN: Mutex<Option<(Instant, u16)>> = Mutex::new(None);
-    static RATE_COOLDOWN: Mutex<Option<(Instant, u16)>> = Mutex::new(None);
+    type Cooldown = Mutex<Option<(Instant, u16)>>;
+    static SYNC_RATE_COOLDOWN: Cooldown = Mutex::new(None);
+    static CONN_RATE_COOLDOWN: Cooldown = Mutex::new(None);
+    static FILE_RATE_COOLDOWN: Cooldown = Mutex::new(None);
+    static ALARM_RATE_COOLDOWN: Cooldown = Mutex::new(None);
+
+    fn rate_cooldown(url: &str, sync: bool) -> &'static Cooldown {
+        // Keep the existing sync-loop scope; a file audit limit must not
+        // make a healthy device appear offline or suppress other audit types.
+        if sync {
+            &SYNC_RATE_COOLDOWN
+        } else if url.ends_with("/api/audit/conn") {
+            &CONN_RATE_COOLDOWN
+        } else if url.ends_with("/api/audit/file") {
+            &FILE_RATE_COOLDOWN
+        } else {
+            &ALARM_RATE_COOLDOWN
+        }
+    }
 
     fn client(sync: bool) -> ResultType<Client> {
         let conf = Config::get_socks();
@@ -105,31 +123,17 @@ mod windows {
         if let Some(ref conf) = conf {
             let proxy = Proxy::from_conf(conf, None)
                 .map_err(|_| hbb_common::anyhow::anyhow!("Invalid API proxy configuration"))?;
-            let invalid = || hbb_common::anyhow::anyhow!("Invalid API proxy configuration");
-            let (address, socks) = match &proxy.intercept {
-                ProxyScheme::Http { host, .. } => (format!("http://{}", host), false),
-                ProxyScheme::Https { host, .. } => (format!("https://{}", host), false),
-                // Delegate destination DNS to the configured SOCKS proxy.
-                ProxyScheme::Socks5 { addr, .. } => (format!("socks5h://{}", addr), true),
-            };
-            let mut address = url::Url::parse(&address).map_err(|_| invalid())?;
-            let auth = proxy.intercept.maybe_auth();
-            if socks {
-                if let Some(auth) = auth.as_ref() {
-                    if !auth.username().is_empty() && !auth.password().is_empty() {
-                        // URL userinfo is parsed as SOCKS authentication by
-                        // reqwest; the URL library escapes reserved characters.
-                        address.set_username(auth.username()).map_err(|_| invalid())?;
-                        address.set_password(Some(auth.password())).map_err(|_| invalid())?;
-                    }
-                }
-            }
-            let mut p = reqwest::Proxy::all(address).map_err(|_| invalid())?;
-            if !socks {
-                if let Some(auth) = auth.as_ref() {
-                    if !auth.username().is_empty() && !auth.password().is_empty() {
-                        p = p.basic_auth(auth.username(), auth.password());
-                    }
+            // reqwest 0.12.28 Proxy::basic_auth sets URL userinfo for
+            // explicit HTTP/HTTPS/SOCKS proxies; SOCKS reads raw_auth().
+            let mut p = match &proxy.intercept {
+                ProxyScheme::Http { host, .. } => reqwest::Proxy::all(format!("http://{}", host)),
+                ProxyScheme::Https { host, .. } => reqwest::Proxy::all(format!("https://{}", host)),
+                // Resolve the target hostname via the explicitly configured proxy.
+                ProxyScheme::Socks5 { addr, .. } => reqwest::Proxy::all(format!("socks5h://{}", addr)),
+            }.map_err(|_| hbb_common::anyhow::anyhow!("Invalid API proxy configuration"))?;
+            if let Some(auth) = proxy.intercept.maybe_auth() {
+                if !auth.username().is_empty() && !auth.password().is_empty() {
+                    p = p.basic_auth(auth.username(), auth.password());
                 }
             }
             builder = builder.proxy(p);
@@ -148,7 +152,8 @@ mod windows {
             return Ok(Response { status: 401, body: String::new(),
                 retry_after: Some(Duration::from_secs(300)) });
         };
-        for cooldown in [&AUTH_COOLDOWN, &RATE_COOLDOWN] {
+        let rate = rate_cooldown(&url, sync);
+        for cooldown in [&AUTH_COOLDOWN, rate] {
             let mut guard = cooldown.lock().map_err(|_| hbb_common::anyhow::anyhow!("API cooldown state unavailable"))?;
             if let Some((until, status)) = *guard {
                 if let Some(remaining) = until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) {
@@ -169,7 +174,7 @@ mod windows {
         let mut after = response.headers().get(RETRY_AFTER)
             .and_then(|v| v.to_str().ok()).and_then(retry_after);
         if let Some(delay) = cooldown_delay(status, after, jitter()) {
-            let cooldown = if status == 429 { &RATE_COOLDOWN } else { &AUTH_COOLDOWN };
+            let cooldown = if status == 429 { rate } else { &AUTH_COOLDOWN };
             let now = Instant::now();
             let mut guard = cooldown.lock().map_err(|_| hbb_common::anyhow::anyhow!("API cooldown state unavailable"))?;
             // Concurrent responses cannot shorten an already active cooldown.
