@@ -92,9 +92,13 @@ async fn start_hbbs_sync_async() {
     let mut last_sent: Option<Instant> = None;
     let mut info_uploaded = InfoUploaded::default();
     let mut sysinfo_ver = "".to_owned();
+    let mut blocked_until: Option<Instant> = None;
     loop {
         tokio::select! {
             _ = interval.tick() => {
+                if blocked_until.map(|until| Instant::now() < until).unwrap_or(false) {
+                    continue;
+                }
                 let url = heartbeat_url();
                 let id = Config::get_id();
                 if url.is_empty() {
@@ -190,7 +194,7 @@ async fn start_hbbs_sync_async() {
                         let ver = config::Status::get("sysinfo_ver"); // sysinfo_ver is the version of sysinfo on server's side
                         if hash == old_hash {
                             // When the api doesn't exist, Ok("") will be returned in test.
-                            let samever = match crate::post_request(url.replace("heartbeat", "sysinfo_ver"), "".to_owned(), "").await {
+                            let samever = match super::managed_api::sync_post(url.replace("heartbeat", "sysinfo_ver"), "".to_owned(), &mut blocked_until).await {
                                 Ok(x)  => {
                                     sysinfo_ver = x.clone();
                                     *PRO.lock().unwrap() = true;
@@ -208,7 +212,10 @@ async fn start_hbbs_sync_async() {
                             }
                         }
                     }
-                    match crate::post_request(url.replace("heartbeat", "sysinfo"), v, "").await {
+                    if blocked_until.map(|until| Instant::now() < until).unwrap_or(false) {
+                        continue;
+                    }
+                    match super::managed_api::sync_post(url.replace("heartbeat", "sysinfo"), v, &mut blocked_until).await {
                         Ok(x)  => {
                             if x == "SYSINFO_UPDATED" {
                                 info_uploaded = InfoUploaded::uploaded(url.clone(), id.clone(), sys_username);
@@ -229,6 +236,10 @@ async fn start_hbbs_sync_async() {
                         }
                     }
                 }
+                if blocked_until.map(|until| Instant::now() < until).unwrap_or(false) {
+                    hbb_common::throttled_log!(API_LOG_INTERVAL, warn, "Managed API authentication or rate limit cooldown");
+                    continue;
+                }
                 if conns.is_empty() && last_sent.map(|x| x.elapsed() < TIME_HEARTBEAT).unwrap_or(false) {
                     continue;
                 }
@@ -242,7 +253,7 @@ async fn start_hbbs_sync_async() {
                 }
                 let modified_at = LocalConfig::get_option("strategy_timestamp").parse::<i64>().unwrap_or(0);
                 v["modified_at"] = json!(modified_at);
-                let response = crate::post_request(url.clone(), v.to_string(), "").await;
+                let response = super::managed_api::sync_post(url.clone(), v.to_string(), &mut blocked_until).await;
                 if let Err(err) = &response {
                     hbb_common::throttled_log!(API_LOG_INTERVAL, warn, "Heartbeat failed: {err:?}");
                 }

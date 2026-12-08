@@ -1729,9 +1729,13 @@ impl Connection {
         let mut attempt = 0usize;
         loop {
             attempt += 1;
+            let mut retry_after = None;
             let (retryable, err) =
-                match crate::post_request_with_status(url.clone(), body.clone(), "").await {
-                    Ok((status, text)) => {
+                match crate::hbbs_http::managed_api::post(url.clone(), body.clone()).await {
+                    Ok(response) => {
+                        let status = response.status;
+                        let text = response.body;
+                        retry_after = response.retry_after;
                         if (200..300).contains(&status) {
                             // Success is an empty body. hbbs reports handler
                             // failures (e.g. a db write error) as 200 with an
@@ -1785,7 +1789,14 @@ impl Connection {
                 err
             );
             // In range by construction: the guard above returns at ATTEMPTS.
-            time::sleep(Duration::from_secs(RETRY_BACKOFF_SECS[attempt - 1])).await;
+            let mut delay = Duration::from_secs(RETRY_BACKOFF_SECS[attempt - 1]);
+            if let Some(after) = retry_after {
+                delay = delay.max(after) + crate::hbbs_http::managed_api::jitter();
+            }
+            if delay >= RETRY_DEADLINE.saturating_sub(started.elapsed()) {
+                bail!("Audit post dropped: retry delay exceeds deadline");
+            }
+            time::sleep(delay).await;
             // Re-checked after the delay so no attempt starts past the deadline;
             // the check above alone would let one begin up to a backoff later.
             if started.elapsed() >= RETRY_DEADLINE {

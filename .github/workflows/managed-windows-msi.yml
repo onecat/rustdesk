@@ -10,7 +10,7 @@ on:
         type: boolean
   push:
     branches:
-      - rustdesk-managed-1.5.3-r8
+      - rustdesk-managed-1.5.3-r9
     paths-ignore:
       - ".github/workflows/managed-windows-msi.yml"
 
@@ -29,8 +29,8 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_ROOT: "C:\\vcpkg"
   VERSION: "1.5.3"
-  MANAGED_VERSION: "1.5.3-R8"
-  MANAGED_BUILD: "1023"
+  MANAGED_VERSION: "1.5.3-R9"
+  MANAGED_BUILD: "1024"
   MSI_REVISION_BASE: "30000000"
   # Public, stable salt for Managed permanent-password hashing. Keep unchanged
   # across future Managed releases so remembered peer credentials remain valid.
@@ -40,10 +40,30 @@ env:
   VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
 
 jobs:
+  validate-api-token:
+    name: Validate CatDesk API Token configuration
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Require a valid repository secret (never print it)
+        env:
+          CATDESK_API_TOKEN: ${{ secrets.CATDESK_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, re
+          token = os.environ.get("CATDESK_API_TOKEN", "")
+          if not re.fullmatch(r"(?:[0-9a-fA-F]{64}|[A-Za-z0-9_-]{43})", token):
+              raise SystemExit("Set repository secret CATDESK_API_TOKEN to the server's 32-byte random Token (64 hex or 43 unpadded Base64URL characters).")
+          print("CatDesk API Token format validated.")
+          PY
+
   generate-bridge:
+    needs: validate-api-token
     uses: ./.github/workflows/bridge.yml
 
   build-RustDeskTempTopMostWindow:
+    needs: validate-api-token
     uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
     with:
       upload-artifact: true
@@ -171,6 +191,8 @@ jobs:
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32
         with:
           prefix-key: windows-2022
+          # The compiled crate can contain the device credential; never save it to a cache.
+          save-if: false
 
       - name: Prepare pinned vcpkg
         shell: pwsh
@@ -313,7 +335,12 @@ jobs:
 
       - name: Build RustDesk x64
         shell: pwsh
+        env:
+          CATDESK_API_TOKEN: ${{ secrets.CATDESK_API_TOKEN }}
         run: |
+          if ($env:CATDESK_API_TOKEN -cnotmatch '^(?:[0-9a-fA-F]{64}|[A-Za-z0-9_-]{43})$') {
+            throw "CATDESK_API_TOKEN is missing or invalid"
+          }
           python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
           Move-Item ./flutter/build/windows/x64/runner/Release ./rustdesk
 
@@ -410,11 +437,10 @@ jobs:
 
   publish-release:
     name: publish-release
-    # Explicit one-time approved promotion; ordinary pushes remain test builds.
+    # No Stable promotion on pushes. Only an explicit future manual release dispatch.
     if: >-
-      github.ref == 'refs/heads/rustdesk-managed-1.5.3-r8' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.publish_release) ||
-       (github.event_name == 'push' && github.event.head_commit.message == 'release: publish CatDesk 1.5.3-R8 Build 1023 to Stable'))
+      github.ref == 'refs/heads/rustdesk-managed-1.5.3-r9' &&
+      github.event_name == 'workflow_dispatch' && inputs.publish_release
     needs: [build-x64-msi]
     runs-on: ubuntu-22.04
     steps:
@@ -514,7 +540,7 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --target "$SOURCE_SHA" \
               --title "CatDesk ${MANAGED_VERSION}" \
-              --notes "CatDesk 1.5.3-R8 (Build 1023), based on RustDesk 1.5.3. Includes the compact four-card dashboard, management sidebar, inline connection forms, ID/IP password policy and public update checks approved in Build 1022. SHA-256: $MSI_SHA256" \
+              --notes "CatDesk ${MANAGED_VERSION} (Build ${MANAGED_BUILD}), based on RustDesk 1.5.3. Adds Bearer Token authentication for telemetry and audit APIs, strict HTTPS and bounded retry behavior. SHA-256: $MSI_SHA256" \
               --latest
           fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$SOURCE_SHA"
@@ -555,4 +581,4 @@ jobs:
           gh release download managed-update --repo "$GITHUB_REPOSITORY" \
             --pattern stable.json --dir verified-stable
           cmp stable.json verified-stable/stable.json
-          echo "Stable now points to the verified CatDesk 1.5.3-R8 MSI."
+          echo "Stable now points to the verified CatDesk ${MANAGED_VERSION} MSI."
