@@ -2,6 +2,8 @@
 mod audio_resampler;
 mod keyboard;
 mod managed_config;
+#[cfg(target_os = "windows")]
+mod managed_assets;
 /// cbindgen:ignore
 pub mod platform;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
