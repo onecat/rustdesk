@@ -12,6 +12,15 @@
 - 暂不采集安装软件、产品密钥、文件内容、实时 CPU/内存使用率、磁盘 I/O、网络流量；资产编号、所属部门、负责人、采购/保修等由后台维护。
 - Windows 本地只读 WMI 查询、注册表、IP Helper 及固定盘容量 API 采集，不启动 PowerShell、CMD、WMIC，不主动进行新增的网关 UDP/ARP 探测，不调用外部资产查询服务；不更改安全软件设置。
 
+### R9/R10 复审修正（R11 生效）
+
+- 六条认证路径、HTTPS 443、Bearer Token、证书校验、禁止重定向和匿名回退保持不变。
+- 同步与审计使用独立 HTTP 连接池；代理切换重建对应池，空闲连接有界。SOCKS5 由配置代理解析目的域名；锁定的 reqwest 0.12.28 继续使用原 basic_auth 支持代理认证。
+- 401/403 保留进程级共享认证冷却，不重试审计；429 同步共享一个冷却，三类审计分别按路径冷却，避免单个审计限流影响在线心跳。实际拒绝响应只计算一次抖动，冷却上限 900 秒，并发响应不能缩短冷却；被本地冷却拒绝时只返回剩余等待时间。原审计最多三次尝试、10/30 秒基础退避与 120 秒重试启动期限不变，超过期限的记录仍可能丢弃。
+- 成功响应正文限 256 KiB；审计非空成功正文仅记录固定错误描述，不解析/记录服务端内容，不因 JSON 转义而泄露敏感信息。
+- 原 11 个遥测字段及 60 秒缓存不变。local_ip/mac_address 从本机 Windows IP Helper 活动网卡中成对选择，优先本地 IPv4 默认路由对应网卡，失败时按原私有地址、有效 MAC、地址顺序回退；不新增探测。uptime 直接读取 Windows GetTickCount64 毫秒值并换算为秒；原字段不被扩展字段覆盖。
+- 上述行为仅在 R11 修正版生效；R10 正式 Tag、MSI、历史 V1.1 契约不作追溯修改。
+
 ## 2. asset_inventory 结构
 
 | 字段 | 类型 | 定义 |
@@ -149,7 +158,7 @@
 
 ## 6. 验收（候选，尚未完成实机验证）
 
-- Windows MSI 流程新增针对 managed_assets::tests 的单元测试及本地 Windows API/WMI smoke test；不输出实际机器资产数据。静态审查不能代替 Windows 编译、实机和安全软件检测。
+- Windows MSI 流程执行 managed_api::tests、managed_telemetry_tests、managed_windows_version_tests、managed_assets::tests 及本地 Windows API/WMI smoke test；不输出实际机器资产数据。静态审查不能代替 Windows 编译、实机和安全软件检测。
 
 - Windows 10/11、Windows Server、物理机/组装机/VM、SYSTEM 服务和便携模式。
 - WMI 禁用/访问拒绝、SMBIOS 占位值、坏 provider、超长文本、超多设备、空数组与 null。
