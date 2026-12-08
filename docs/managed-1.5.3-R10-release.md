@@ -18,3 +18,10 @@
 - 发布触发修正：首次 workflow #67 在 Job 启动前失败；修正 YAML 发布条件后重试，仍固定同一个已成功构建的产物。
 
 - Workflow #68 已完成原 MSI 的 ZIP、SHA-256、大小、版本与源码验证，创建 Release 时返回 HTTP 403，Stable 未更新。用户已配置独立发布 Secret `CATDESK_RELEASE_TOKEN`；仅发布 Release 和 Stable 的步骤使用该凭证，构建和产物读取仍使用原 GitHub Token。再次请求晋升同一产物。
+
+## 正式发布结果
+
+- GitHub Actions [#69](https://github.com/onecat/rustdesk/actions/runs/48093142448) 的 publish-release 成功；发布日志 UTC 2026-12-08 15:24:39 确认 Stable 指向 R10。
+- [正式 Release](https://github.com/onecat/rustdesk/releases/tag/managed-1.5.3-R10) 已创建，正式 tag 回读指向原构建 SHA；发布资产逐字节比较与 Stable manifest 回读均通过。
+- Stable: 1.5.3-R10 / 1025，rollout 100，mandatory false；未重新构建，继续使用原 MSI。
+- 发布权限已通过专用 Secret 解决；生产 API 联调、完整实机回归仍未独立执行。
