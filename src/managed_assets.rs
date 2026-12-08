@@ -4,6 +4,7 @@
 use serde_json::{json, Map, Value};
 use std::{
     cell::Cell,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -12,6 +13,10 @@ use windows::{
     core::{BSTR, PCWSTR},
     Win32::{
         Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives},
+        NetworkManagement::IpHelper::{GetAdaptersAddresses, GetBestRoute,
+            GET_ADAPTERS_ADDRESSES_FLAGS, IP_ADAPTER_ADDRESSES_LH,
+            IP_ADAPTER_UNICAST_ADDRESS_LH, MIB_IPFORWARDROW},
+        Networking::WinSock::SOCKET_ADDRESS,
         System::{
             Com::{
                 CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CoTaskMemFree,
@@ -173,6 +178,7 @@ fn text(value: &str) -> Option<String> {
     if value.is_empty() || matches!(value.to_ascii_lowercase().as_str(),
         "unknown" | "none" | "n/a" | "not specified" | "not applicable" |
         "default string" | "to be filled by o.e.m." | "system serial number" |
+        "not available" | "not present" | "o.e.m." | "oem" | "to be filled by oem" |
         "system product name" | "system manufacturer" | "no asset tag") {
         return None;
     }
@@ -336,6 +342,17 @@ fn device_type(system: &Value, model: &Value) -> Value {
     }
 }
 
+fn activation_status(rows: Vec<Value>) -> Option<bool> {
+    let statuses = rows.iter().map(|r| r["status"].as_u64()).collect::<Vec<_>>();
+    if statuses.contains(&Some(1)) {
+        Some(true)
+    } else if !statuses.is_empty() && statuses.iter().all(|v| matches!(v, Some(0 | 2..=6))) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 fn collect_static() -> Snapshot {
     let mut sys = System::new();
     sys.refresh_cpu();
@@ -397,12 +414,12 @@ fn collect_static() -> Snapshot {
         ("Caption", "name", Text), ("OSArchitecture", "architecture", Text),
         ("OSLanguage", "language", Number),
     ], ""));
+    // Query status only; never retrieve a product key or modify licensing.
+    // Exclude add-on SKUs so a licensed add-on is not mistaken for an
+    // activated base Windows installation.
     let license = q("SoftwareLicensingProduct", &[("LicenseStatus", "status", Number)],
-        " WHERE ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL");
-    let activated = license.and_then(|rows| {
-        let statuses = rows.iter().filter_map(|r| r["status"].as_u64()).collect::<Vec<_>>();
-        if statuses.is_empty() { None } else { Some(statuses.contains(&1)) }
-    });
+        " WHERE ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL AND LicenseIsAddon=FALSE");
+    let activated = license.and_then(activation_status);
     drop(connection);
 
     let model = pick(&cs["model"], registry_string(bios_reg.as_ref(), "SystemProductName"));
@@ -469,34 +486,161 @@ fn collect_volumes() -> (Value, bool) {
     (json!(volumes), complete)
 }
 
-fn collect_dynamic() -> Snapshot {
-    let (volumes, mut complete) = collect_volumes();
-    let default_gateway = default_net::get_default_gateway().ok().map(|g| g.ip_addr.to_string());
+// The IP Helper API returns linked records and strings in the caller's
+// buffer. Validate offsets and alignment before dereferencing any pointer.
+const MAX_ADAPTER_BUFFER: usize = 1024 * 1024;
+
+fn within_buffer<T>(base: *const u8, len: usize, ptr: *const T) -> bool {
+    if ptr.is_null() || (ptr as usize) % std::mem::align_of::<T>() != 0 { return false; }
+    (ptr as usize).checked_sub(base as usize)
+        .and_then(|offset| offset.checked_add(std::mem::size_of::<T>()))
+        .map_or(false, |end| end <= len)
+}
+
+fn bytes_within(base: *const u8, len: usize, ptr: *const u8, count: usize) -> bool {
+    !ptr.is_null() && (ptr as usize).checked_sub(base as usize)
+        .and_then(|offset| offset.checked_add(count)).map_or(false, |end| end <= len)
+}
+
+fn ip_from_sockaddr(bytes: &[u8]) -> Option<IpAddr> {
+    let family = u16::from_ne_bytes([*bytes.first()?, *bytes.get(1)?]);
+    let ip = match family {
+        2 if bytes.len() >= 16 => IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&bytes[4..8]).ok()?)),
+        23 if bytes.len() >= 28 => IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&bytes[8..24]).ok()?)),
+        _ => return None,
+    };
+    (!ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast()
+        && ip != IpAddr::V4(Ipv4Addr::BROADCAST)).then_some(ip)
+}
+
+fn adapter_type(value: u32) -> String {
+    match value {
+        6 => "Ethernet".to_owned(),
+        9 => "TokenRing".to_owned(),
+        23 => "Ppp".to_owned(),
+        24 => "Loopback".to_owned(),
+        71 => "Wireless80211".to_owned(),
+        131 => "Tunnel".to_owned(),
+        243 => "Wwanpp".to_owned(),
+        244 => "Wwanpp2".to_owned(),
+        n => format!("Other({n})"),
+    }
+}
+
+// Query only the local routing table; no UDP/ARP probe is required.
+fn default_ipv4_gateway() -> Option<String> {
+    let mut route = MIB_IPFORWARDROW::default();
+    if unsafe { GetBestRoute(0, None, &mut route) } != 0
+        || route.dwForwardMask != 0 || route.dwForwardDest != 0 {
+        return None;
+    }
+    let ip = Ipv4Addr::from(route.dwForwardNextHop.to_ne_bytes());
+    (!ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast()
+        && ip != Ipv4Addr::BROADCAST).then(|| ip.to_string())
+}
+
+fn collect_adapters() -> Option<Vec<Value>> {
+    // Windows recommends an initial 15 KiB buffer; cap growth and retries.
+    let mut size = 15 * 1024u32;
+    let mut buffer = Vec::<u64>::new();
+    let mut success = false;
+    for _ in 0..3 {
+        if size == 0 || size as usize > MAX_ADAPTER_BUFFER { return None; }
+        buffer.resize((size as usize + 7) / 8, 0);
+        let mut capacity = (buffer.len() * 8) as u32;
+        let code = unsafe {
+            // AF_UNSPEC; skip anycast/multicast/DNS. No external connection.
+            GetAdaptersAddresses(0, GET_ADAPTERS_ADDRESSES_FLAGS(0x2 | 0x4 | 0x8),
+                None, Some(buffer.as_mut_ptr().cast()), &mut capacity)
+        };
+        if code == 0 { success = true; break; }
+        if code == 232 { return Some(Vec::new()); } // ERROR_NO_DATA
+        if code != 111 { return None; } // ERROR_BUFFER_OVERFLOW
+        size = capacity;
+    }
+    if !success { return None; }
+
+    let base = buffer.as_ptr().cast::<u8>();
+    let len = buffer.len() * 8;
+    let mut ptr = buffer.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
     let mut adapters = Vec::new();
-    for interface in default_net::get_interfaces() {
-        let mut ipv4 = interface.ipv4.iter().map(|n| n.addr)
-            .filter(|ip| !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast())
-            .map(|ip| ip.to_string()).collect::<Vec<_>>();
-        let mut ipv6 = interface.ipv6.iter().map(|n| n.addr)
-            .filter(|ip| !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast())
-            .map(|ip| ip.to_string()).collect::<Vec<_>>();
+    let mut seen = 0usize;
+    while !ptr.is_null() {
+        seen += 1;
+        if seen > MAX_ROWS || !within_buffer(base, len, ptr) { return None; }
+        // All pointers originate from a successful local API call and must
+        // remain within its live, aligned buffer.
+        let row = unsafe { &*ptr };
+        ptr = row.Next;
+        if row.IfType == 24 { continue; }
+
+        let index = unsafe { row.Anonymous1.Anonymous.IfIndex };
+        let index = if index == 0 { row.Ipv6IfIndex } else { index };
+        let mut name = Vec::new();
+        for i in 0..MAX_TEXT {
+            let p = row.FriendlyName.0.wrapping_add(i);
+            if !within_buffer(base, len, p) { break; }
+            let ch = unsafe { *p };
+            if ch == 0 { break; }
+            name.push(ch);
+        }
+        let name = text(&String::from_utf16_lossy(&name));
+        let mac = if row.PhysicalAddressLength == 6 {
+            let bytes = &row.PhysicalAddress[..6];
+            if bytes.iter().all(|b| *b == 0) || bytes.iter().all(|b| *b == 255) {
+                None
+            } else {
+                Some(bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":"))
+            }
+        } else { None };
+
+        let mut ipv4 = Vec::new();
+        let mut ipv6 = Vec::new();
+        let mut unicast = row.FirstUnicastAddress as *const IP_ADAPTER_UNICAST_ADDRESS_LH;
+        let mut address_count = 0;
+        while !unicast.is_null() {
+            address_count += 1;
+            // Abort malformed/cyclic/excessive lists rather than silently
+            // labeling a truncated list as a complete observation.
+            if address_count > 2 * MAX_ROWS || !within_buffer(base, len, unicast) {
+                return None;
+            }
+            let item = unsafe { &*unicast };
+            unicast = item.Next;
+            let address: &SOCKET_ADDRESS = &item.Address;
+            let count = usize::try_from(address.iSockaddrLength).ok()?;
+            let bytes = address.lpSockaddr.cast::<u8>();
+            if !bytes_within(base, len, bytes, count) || count > 128 {
+                return None;
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(bytes, count) };
+            match ip_from_sockaddr(bytes) {
+                Some(IpAddr::V4(ip)) => ipv4.push(ip.to_string()),
+                Some(IpAddr::V6(ip)) => ipv6.push(ip.to_string()),
+                None => {}
+            }
+        }
         ipv4.sort(); ipv4.dedup(); ipv6.sort(); ipv6.dedup();
-        ipv4.truncate(MAX_ROWS); ipv6.truncate(MAX_ROWS);
-        let mac = interface.mac_addr.map(|m| m.address()).filter(|s|
-            s != "00:00:00:00:00:00" && !s.eq_ignore_ascii_case("ff:ff:ff:ff:ff:ff"));
+        if ipv4.len() > MAX_ROWS || ipv6.len() > MAX_ROWS { return None; }
         if ipv4.is_empty() && ipv6.is_empty() && mac.is_none() { continue; }
         adapters.push(json!({
-            "index": interface.index, "name": interface.friendly_name.as_deref()
-                .and_then(text).or_else(|| text(&interface.name)),
-            "type": format!("{:?}", interface.if_type), "mac_address": mac,
-            "ipv4": ipv4, "ipv6": ipv6,
+            "index": index, "name": name, "type": adapter_type(row.IfType),
+            "mac_address": mac, "ipv4": ipv4, "ipv6": ipv6,
         }));
-        if adapters.len() > MAX_ROWS { break; }
     }
     adapters.sort_by_cached_key(|v| v.to_string());
-    let adapters = (!adapters.is_empty() && adapters.len() <= MAX_ROWS).then_some(adapters);
-    complete &= adapters.is_some();
-    (json!({"volumes": volumes, "network_adapters": adapters, "default_gateway": default_gateway}), complete)
+    Some(adapters)
+}
+
+fn collect_dynamic() -> Snapshot {
+    let (volumes, complete) = collect_volumes();
+    let adapters = collect_adapters();
+    let complete = complete && adapters.is_some();
+    (json!({
+        "volumes": volumes,
+        "network_adapters": adapters,
+        "default_gateway": default_ipv4_gateway(),
+    }), complete)
 }
 
 #[cfg(test)]
@@ -555,6 +699,26 @@ mod tests {
         assert_eq!(state.snapshot, Some(json!({"serial_number":null})));
         assert!(!state.can_start(now + FORCE_INTERVAL, true));
         assert!(state.can_start(now + FAILED_STATIC_INTERVAL, false));
+    }
+
+    #[test]
+    fn activation_rejects_unknown_and_unlicensed_statuses() {
+        assert_eq!(activation_status(vec![]), None);
+        assert_eq!(activation_status(vec![json!({"status": null}), json!({"status": 0})]), None);
+        assert_eq!(activation_status(vec![json!({"status": 6})]), Some(false));
+        assert_eq!(activation_status(vec![json!({"status": 1})]), Some(true));
+    }
+
+    #[test]
+    fn bounded_socket_address_decoding() {
+        assert_eq!(ip_from_sockaddr(&[]), None);
+        assert_eq!(ip_from_sockaddr(&[2, 0, 0, 0, 10]), None);
+        let mut v4 = [0u8; 16];
+        v4[0..2].copy_from_slice(&2u16.to_ne_bytes());
+        v4[4..8].copy_from_slice(&[10, 1, 2, 3]);
+        assert_eq!(ip_from_sockaddr(&v4), Some("10.1.2.3".parse().unwrap()));
+        v4[4..8].copy_from_slice(&[127, 0, 0, 1]);
+        assert_eq!(ip_from_sockaddr(&v4), None);
     }
 
     #[test]
