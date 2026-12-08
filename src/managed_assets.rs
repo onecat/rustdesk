@@ -184,7 +184,13 @@ impl Drop for ComGuard {
     fn drop(&mut self) { unsafe { CoUninitialize() } }
 }
 
-fn connect_wmi() -> Option<(ComGuard, IWbemServices)> {
+// Fields drop in declaration order: COM interface before apartment guard.
+struct WmiConnection {
+    service: IWbemServices,
+    _guard: ComGuard,
+}
+
+fn connect_wmi() -> Option<WmiConnection> {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
         let guard = ComGuard;
@@ -196,7 +202,7 @@ fn connect_wmi() -> Option<(ComGuard, IWbemServices)> {
         // RPC_C_AUTHN_WINNT=10, RPC_C_AUTHZ_NONE=0. No process-wide COM security changes.
         CoSetProxyBlanket(&service, 10, 0, PCWSTR::null(), RPC_C_AUTHN_LEVEL_CALL,
             RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE).ok()?;
-        Some((guard, service))
+        Some(WmiConnection { service, _guard: guard })
     }
 }
 
@@ -278,7 +284,7 @@ fn pick(primary: &Value, fallback: Option<String>) -> Value {
 
 fn device_type(system: &Value, model: &Value) -> Value {
     let model = model.as_str().unwrap_or_default().to_ascii_lowercase();
-    if ["virtual machine", "vmware", "virtualbox", "qemu", "kvm"].iter().any(|s| model.contains(s)) {
+    if ["virtual machine", "vmware", "virtualbox", "qemu", "kvm"].iter().any(|s| model.contains(*s)) {
         return json!("VM");
     }
     match system["pc_system_type"].as_u64() {
@@ -307,9 +313,8 @@ fn collect_static() -> Value {
     let install_date = os_reg.as_ref().and_then(|k| k.get_value::<u32, _>("InstallDate").ok())
         .filter(|v| *v > 0);
 
-    // Explicit drop order: release the service before uninitializing COM.
     let connection = connect_wmi();
-    let service = connection.as_ref().map(|(_, svc)| svc);
+    let service = connection.as_ref().map(|conn| &conn.service);
     let deadline = Instant::now() + Duration::from_secs(60);
     let q = |class: &str, fields: &[Field], filter: &str| query(service, class, fields, filter, deadline);
     let cs = first(q("Win32_ComputerSystem", &[
@@ -354,11 +359,7 @@ fn collect_static() -> Value {
         let statuses = rows.iter().filter_map(|r| r["status"].as_u64()).collect::<Vec<_>>();
         if statuses.is_empty() { None } else { Some(statuses.contains(&1)) }
     });
-    // Tuple fields drop in order, but the COM service must precede the guard.
-    if let Some((guard, svc)) = connection {
-        drop(svc);
-        drop(guard);
-    }
+    drop(connection);
 
     let model = pick(&cs["model"], registry_string(bios_reg.as_ref(), "SystemProductName"));
     let serial = product["serial_number"].as_str().or_else(|| bios["serial_number"].as_str())
