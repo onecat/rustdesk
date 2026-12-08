@@ -14,3 +14,5 @@
 - 当前为已批准的发布请求；正式 Release 与 Stable 是否生效以实际 Actions 结果和发布资产为准。
 
 参见 [API V1.1](CATDESK_API_V1.1.md) 和 [功能基线](../CATDESK_FEATURES.md)。
+
+- 发布触发修正：首次 workflow #67 在 Job 启动前失败；修正 YAML 发布条件后重试，仍固定同一个已成功构建的产物。
