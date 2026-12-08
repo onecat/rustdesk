@@ -6,7 +6,7 @@
 
 - 官方基线：RustDesk 1.5.3，`95cca3f661f635b3cc85c04935fe8d96d8f432ef`。
 - 正式版基线：CatDesk **1.5.3-R8 / Build 1023**，MSI revision 30001023；以 R8 发布说明和实际 Stable manifest 为准。
-- 开发候选：**1.5.3-R9 / Build 1024**，API 认证代码提交 `2adc5d8560401c6af37bf98066bb339ff25bdd56`，不代表已构建、联调或发布。
+- 开发候选：**1.5.3-R10 / Build 1025**，基于 R9 / Build 1024 的 API 认证代码（`2adc5d8560401c6af37bf98066bb339ff25bdd56`），新增设备遥测字段；不代表已构建、联调或发布。
 - 初次盘点：2026-12-08。GitHub compare 对官方基线返回 R8 领先 53 个提交、51 个变更文件；R9 在本文档提交前领先 54 个提交。提交数/文件数不等于功能数。
 - 下文「基线」表示 R8 版本文档或相关源码所支持的保留要求，并非逐项实机测试结论。「候选」表示 R9 已提交实现但尚未在本清单中验证。「待核」表示已有历史线索但未获得充分证据，不得当作当前已实现功能。
 - 编号长期稳定，禁止复用已退役编号；表内同类行为可作为一个回归项，不按代码文件机械计数。除特别标明外，适用 Windows Managed 客户端。
@@ -125,7 +125,7 @@
 | REL-03 | 发布使用准确源码 SHA 和 CI 产物，校验大小/SHA-256/安装包元数据 | MSI workflow；`scripts/managed_update_manifest.py` | 任一验证失败阻止晋升 |
 | REL-04 | 旧 Release 不覆盖，Stable 晋升需明确批准；保持大小写版本后缀兼容及串行发布 | MSI workflow；主分支发布协调；R8 文档 | 不污染旧版本；并发晋升受控 |
 
-### API — R9 候选（未计入 R8）
+### API — R9/R10 候选（未计入 R8）
 
 | ID | 功能 / 保留行为 | 主要实现位置 | 回归验收 |
 |---|---|---|---|
@@ -136,7 +136,11 @@
 | API-05 | 审计保留 nonce 去重、最多三次、10/30 秒退避与 120 秒重试期限；401/403 不重试，429/5xx 有界 | `src/server/connection.rs`；`managed_api.rs` | 去重、失败重试、全局认证冷却、空成功响应 |
 | API-06 | 成功响应上限 256 KiB，不解析/记录错误正文，不记录 Token | `managed_api.rs` | 超限拒绝、无凭证日志 |
 | API-07 | CI 通过 repository secret `CATDESK_API_TOKEN` 注入；32 随机字节，64 字符十六进制或 43 字符无填充 Base64URL；缺失/无效凭证阻断构建或阻止匿名上报 | MSI workflow；`managed_api.rs` | 缺失/错误格式测试；无源码、日志、URL、命令行及含凭证 Rust cache 泄露 |
-| API-08 | 原 JSON、路径、成功语义及普通远程认证不变；服务端先兼容 R9，联调并完成迁移后关闭 R8 匿名兼容 | R9 文档；上述调用链 | 真实服务端六接口联调；当前私有域名不触发 sysinfo_ver，需测试环境单独覆盖 |
+| API-08 | 原有 JSON 字段、路径、成功语义及普通远程认证保持兼容；服务端先兼容 R9，联调并完成迁移后关闭 R8 匿名兼容 | R9 文档；上述调用链 | 真实服务端六接口联调；当前私有域名不触发 sysinfo_ver，需测试环境单独覆盖 |
+
+| API-09 | R10：sysinfo 与 heartbeat 增加 client_name、managed_version、managed_build，保留 version/ver | `src/hbbs_http/sync.rs`；`src/managed_config.rs` | 后台区分 R8/R9/R10；旧客户端和原字段兼容 |
+| API-10 | R10：追加 local_ip、mac_address、arch、os_build、os_ubr、uptime、service_running、installed；IP/MAC 同网卡，未知值 null | `src/managed_config.rs` | 多网卡、无网卡、注册表缺失、服务停止/无权限、安装/便携模式实测 |
+| API-11 | R10：同步线程缓存遥测快照 60 秒，原心跳节奏不变，不额外增加 HTTP 请求 | 同上；`src/hbbs_http/sync.rs` | 初次上报、60 秒缓存、变化后的心跳更新、CPU/内存开销与旧版本对比 |
 
 R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身份认证的替代品；服务端仍应限流、设备授权及容量限制。服务端改造不属于 R9 客户端提交范围。
 
@@ -167,6 +171,7 @@ R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身�
 | 1.5.3-R7 | 1022 | 双模式窗口、同行连接表单 |
 | 1.5.3-R8 | 1023 | 用户批准的正式发布，保留 R7 行为 |
 | 1.5.3-R9 | 1024 | API Token 认证候选，不自动晋升 Stable |
+| 1.5.3-R10 | 1025 | 在 R9 认证基础上增加设备版本、网络、系统和服务遥测；候选 |
 
 ## 5. 每次上游升级与发版必做
 
@@ -177,7 +182,7 @@ R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身�
 - [ ] 在 Windows 10/11 上实测干净安装、覆盖升级、重启服务、密码覆盖、授权卸载、用户管理模式和独立会话窗口。
 - [ ] 实测 ID/P2P/强制 Relay、IP:21118、LAN 双向发现、多网卡、文件/终端、剪贴板、屏幕捕获、请求批准、IPC、端口转发及官方客户端互操作。
 - [ ] 实测更新慢请求、错误证书/哈希、fallback、rollout、活动会话延迟安装、真实结果时间及新旧版本兼容。
-- [ ] R9 及后续版本执行 API-01–08；服务端兼容、Token 错误、401/403/429、nonce、证书、重定向、无匿名回退均需验证。
+- [ ] R9 及后续版本执行 API-01–08，R10 及后续版本执行 API-09–11；服务端兼容、Token 错误、401/403/429、nonce、证书、重定向、无匿名回退均需验证。
 - [ ] 实测首页与管理模式布局、DPI、显示器切换、会话锁及恢复、浅深主题；检查简中/繁中/英文。
 - [ ] 完整 Review 实际 diff、测试日志和 MSI；未执行的测试如实记录，不能标记通过。
 - [ ] 用户验收通过并明确批准后才发布不可变 Release 并晋升 Stable；之前版本和 manifest 保持不变。
@@ -206,3 +211,4 @@ R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身�
 - [R7 compact window](docs/managed-1.5.3-r7-compact-window.md)
 - [R8 release](docs/managed-1.5.3-R8-release.md)
 - [R9 API token](docs/managed-1.5.3-R9-api-token.md)
+- [R10 API V1.1 telemetry extension](docs/CATDESK_API_V1.1.md)
