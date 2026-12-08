@@ -42,7 +42,8 @@ env:
 jobs:
   validate-api-token:
     # The approved R10 promotion reuses a previously verified artifact; do not rebuild it.
-    if: ${{ !(github.event_name == 'push' && github.event.head_commit.message == 'release: promote verified CatDesk 1.5.3-R10 Build 1025 to Stable') }}
+    if: >-
+      ${{ !(github.event_name == 'push' && github.event.head_commit.message == 'release: promote verified CatDesk 1.5.3-R10 Build 1025 to Stable') }}
     name: Validate CatDesk API Token configuration
     runs-on: ubuntu-22.04
     steps:
@@ -450,7 +451,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: Verify and download approved R10 build artifact
-        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'release: promote verified CatDesk 1.5.3-R10 Build 1025 to Stable' }}
+        if: >-
+          ${{ github.event_name == 'push' && github.event.head_commit.message == 'release: promote verified CatDesk 1.5.3-R10 Build 1025 to Stable' }}
         env:
           GH_TOKEN: ${{ github.token }}
           APPROVED_SOURCE_SHA: "c7486d4c9d0b39b41a8a6384b78b719a92f01032"
