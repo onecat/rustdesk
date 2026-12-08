@@ -10,7 +10,7 @@
 - /api/heartbeat 不新增资产字段；保留 R10 的 11 个遥测字段、15 秒空闲/3 秒有连接心跳和 60 秒缓存。
 - /api/sysinfo 保留原有字段以及 R10 遥测，追加可选对象 asset_inventory；当首次资产快照尚未返回时该字段可能省略。服务器继续以纯文本 SYSINFO_UPDATED 确认成功。
 - 暂不采集安装软件、产品密钥、文件内容、实时 CPU/内存使用率、磁盘 I/O、网络流量；资产编号、所属部门、负责人、采购/保修等由后台维护。
-- Windows WMI 查询、注册表和本地 API 采集，不启动 PowerShell、CMD、WMIC，不调用外部资产查询服务。
+- Windows 本地只读 WMI 查询、注册表、IP Helper 及固定盘容量 API 采集，不启动 PowerShell、CMD、WMIC，不主动进行新增的网关 UDP/ARP 探测，不调用外部资产查询服务；不更改安全软件设置。
 
 ## 2. asset_inventory 结构
 
@@ -47,7 +47,7 @@
 | os_install_date | integer/null | Windows InstallDate，UTC Unix 秒；系统升级可能改变此值 |
 | os_arch | string/null | Win32_OperatingSystem.OSArchitecture（系统提供的位数描述，不等同于 CPU 指令集） |
 | os_language | integer/null | Windows OSLanguage LCID（语言数字代码） |
-| os_activated | boolean/null | Windows 许可产品中存在 LicenseStatus=1 为 true；存在可判断许可状态但未发现已激活为 false；无数据为 null |
+| os_activated | boolean/null | 限定 Windows 基础许可证（排除附加许可证）；存在 LicenseStatus=1 为 true；所有返回状态明确未激活为 false；无有效结果或存在未知状态且无已激活记录为 null；只读取许可状态，不读取产品密钥 |
 | domain | string/null | Windows 域或工作组名称 |
 | domain_joined | boolean/null | 是否加入域 |
 
@@ -64,9 +64,9 @@
 
 | 字段 | JSON 类型 | 定义 |
 |---|---|---|
-| volumes | array/null | 固定本地卷，每项 mount（string）、total_bytes、free_bytes（integer）；排除网络和可移动驱动器，不保证隐藏或未挂载分区完整 |
-| network_adapters | array/null | 系统枚举的网卡，每项 index（integer）、name（string/null）、type（string）、mac_address（string/null）、ipv4、ipv6（string[]）；排除无有效地址且无 MAC 的接口，可能包含虚拟网卡/VPN |
-| default_gateway | string/null | 库返回的默认网关地址，不代表本机 IP；多路由环境可能不完整 |
+| volumes | array/null | 仅有盘符的固定本地卷，每项 mount（string）、total_bytes、free_bytes（integer/null）；先过滤非固定盘再查询容量；权限/锁定/读取失败时容量为 null；容量为系统 API 返回的当前调用者可见值，受配额影响。不枚举未分配盘符的隐藏卷 |
+| network_adapters | array/null | Windows IP Helper 本地适配器表；每项 index（integer）、name（string/null）、type（string）、mac_address（string/null）、ipv4、ipv6（string[]）；排除回环及无有效地址且无有效 MAC 的接口，可能包含虚拟网卡/VPN；未知网卡类型为 Other(数字) |
+| default_gateway | string/null | Windows IPv4 本地路由表的默认路由下一跳；不执行网络探测，不代表本机 IP；无 IPv4 默认路由或仅 IPv6 默认路由时为 null |
 
 物理磁盘与逻辑卷容量不能相加。网络适配器名称、序列号、硬件 UUID 可为空或重复；克隆虚拟机、组装机、换主板等场景需人工或多字段关联。
 
@@ -132,9 +132,9 @@
 ## 4. 采集、缓存及失败行为
 
 - 启动后第一次采集；静态资产每 24 小时尝试刷新，动态资产每 10 分钟尝试刷新。普通心跳不触发 WMI。
-- 原 heartbeat 响应包含 sysinfo 键时继续要求上报，并请求刷新资产；对每组采集设置 60 秒最小启动间隔，间隔内请求可以复用已缓存快照。
-- 每个同步线程最多一个在途资产 worker；同步线程非阻塞轮询结果，不等待 WMI。WMI 使用本地 COM、最大等待连接标志、半同步枚举及有限 Next 等待，查询阶段设共享 60 秒预算。驱动/COM 调用本身并非硬实时可取消，若系统 provider 卡住，不创建更多 worker。
-- 单列表最多 64 项；网卡每个 IP 列表最多 64 项；WMI 字符串最多 256 字符并过滤常见厂商占位值；两段资产各限制 64 KiB JSON 序列化大小，超限段为 null。网络和卷的库枚举不是由本模块完全控制。
+- 原 heartbeat 响应包含 sysinfo 键时继续要求上报，并请求刷新资产；每组成功后主动刷新最短启动间隔 60 秒，间隔内或已有任务进行中时可复用缓存/在途结果。采集启动失败、线程无结果或部分查询失败时，静态组退避 1 小时、动态组退避 10 分钟，主动刷新不绕过失败退避。
+- 每个同步线程的静态与动态资产组各最多一个在途 worker（合计最多两个），仅轮询已完成线程；WMI 与磁盘/网卡采集互不阻塞。WMI 使用本地 COM、最大等待连接标志、半同步枚举及有限 Next 等待（单类查询预算 8 秒、共享 60 秒）。驱动/COM 调用本身并非硬实时可取消，若某组 provider 卡住，不为该组启动更多 worker。
+- 单列表最多 64 项；网卡每个 IP 列表最多 64 项；IP Helper 缓冲上限 1 MiB，最多尝试三次，检查指针范围、对齐和记录数量；固定盘最多 26 个盘符。WMI 字符串最多 256 字符并过滤常见厂商占位值；两段资产各限制 64 KiB JSON 序列化大小，超限段为 null。失败不是删除：无结果保留上一快照，实际查询返回 null 表示未知，服务器保留最后已知值并标记过期。
 - 快照结构化比较，相同数据不主动重发；实际变化置 pending，等待 SYSINFO_UPDATED 才清除，保留旧同步线程的 120 秒失败重试限制及认证/限流退避。服务器主动刷新、设备 ID、URL、登录用户变化仍遵循原上报行为。
 - 已有基础 sysinfo 不等待首次资产采集完成，可能先上报基础信息、随后补发完整资产。
 - 客户端不新增任何资产采集日志正文、凭证日志、软件列表或资产数据库。后端应对资产序列号、MAC、UUID、域名等敏感企业设备数据实行访问控制、脱敏日志及最小保留策略。
@@ -148,6 +148,8 @@
 5. 支持旧 R8/R9/R10 设备，无资产对象时正常接收；认证仍使用 R9/R10 契约，不把共享 API Token 当设备身份。
 
 ## 6. 验收（候选，尚未完成实机验证）
+
+- Windows MSI 流程新增针对 managed_assets::tests 的单元测试及本地 Windows API/WMI smoke test；不输出实际机器资产数据。静态审查不能代替 Windows 编译、实机和安全软件检测。
 
 - Windows 10/11、Windows Server、物理机/组装机/VM、SYSTEM 服务和便携模式。
 - WMI 禁用/访问拒绝、SMBIOS 占位值、坏 provider、超长文本、超多设备、空数组与 null。
