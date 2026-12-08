@@ -173,6 +173,14 @@ R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身�
 | 1.5.3-R9 | 1024 | API Token 认证候选，不自动晋升 Stable |
 | 1.5.3-R10 | 1025 | 在 R9 认证基础上增加设备版本、网络、系统和服务遥测；候选 |
 
+### 构建任务维护策略（R10）
+
+- 仅保留 CatDesk Managed Windows x64 MSI 的目标分支自动测试构建和手动入口；正式发布仍需显式 `publish_release=true` 和用户批准。
+- `bridge.yml`、`third-party-RustDeskTempTopMostWindow.yml` 及其他 `workflow_call` 依赖保留。
+- `ci.yml`、`flutter-ci.yml`、`fdroid.yml`、`flutter-tag.yml`、`flutter-nightly.yml`、`update-webpki-roots.yml` 在 R10 分支仅保留手动入口；不得因上游版本迁移恢复 push/PR/tag/schedule 等无关自动触发。
+- 主分支的 Stable reconcile 保留 release published/manual 触发；旧 release train 不自动触发。历史 workflow 记录和发布资产不删除。
+- 每次迁移检查默认分支与开发分支的工作流触发条件；核实 Actions 实际 run，不能用代码提交代替构建成功。
+
 ## 5. 每次上游升级与发版必做
 
 - [ ] 确定官方 tag/SHA、前一 CatDesk 基线 SHA 和新分支；从官方源码迁移定制差异，不盲目覆盖旧树。
