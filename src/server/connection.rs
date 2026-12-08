@@ -1730,12 +1730,14 @@ impl Connection {
         loop {
             attempt += 1;
             let mut retry_after = None;
+            let mut cooldown_already_jittered = false;
             let (retryable, err) =
                 match crate::hbbs_http::managed_api::post(url.clone(), body.clone()).await {
                     Ok(response) => {
                         let status = response.status;
                         let text = response.body;
                         retry_after = response.retry_after;
+                        cooldown_already_jittered = cfg!(target_os = "windows") && status == 429;
                         if (200..300).contains(&status) {
                             // Success is an empty body. hbbs reports handler
                             // failures (e.g. a db write error) as 200 with an
@@ -1749,6 +1751,15 @@ impl Connection {
                             if text.trim().is_empty() {
                                 return Ok(text);
                             }
+                            #[cfg(target_os = "windows")]
+                            {
+                                // Even a success-status error body is untrusted:
+                                // JSON escaping can hide a credential from a raw
+                                // string check. Do not log or propagate its contents.
+                                (true, "unexpected nonempty audit success response".to_owned())
+                            }
+                            #[cfg(not(target_os = "windows"))]
+                            {
                             let server_err = serde_json::from_str::<Value>(&text)
                                 .ok()
                                 .and_then(|v| v.get("error")?.as_str().map(|s| s.to_owned()))
@@ -1759,14 +1770,18 @@ impl Connection {
                             };
                             let brief: String = detail.chars().take(128).collect();
                             (true, format!("{}: {}", label, brief))
+                            }
                         } else {
-                            let brief: String = text.chars().take(128).collect();
                             // 408 and 429 are the transient 4xx: the request timed
                             // out upstream, or a proxy is shedding load. Every other
                             // 4xx is a deterministic rejection and retrying it would
                             // only delay the log line.
                             let transient = status >= 500 || status == 408 || status == 429;
-                            (transient, format!("status {}: {}", status, brief))
+                            #[cfg(target_os = "windows")]
+                            let detail = format!("status {}", status);
+                            #[cfg(not(target_os = "windows"))]
+                            let detail = format!("status {}: {}", status, text.chars().take(128).collect::<String>());
+                            (transient, detail)
                         }
                     }
                     Err(e) => (true, e.to_string()),
@@ -1791,7 +1806,10 @@ impl Connection {
             // In range by construction: the guard above returns at ATTEMPTS.
             let mut delay = Duration::from_secs(RETRY_BACKOFF_SECS[attempt - 1]);
             if let Some(after) = retry_after {
-                delay = delay.max(after) + crate::hbbs_http::managed_api::jitter();
+                delay = delay.max(after);
+                if !cooldown_already_jittered {
+                    delay += crate::hbbs_http::managed_api::jitter();
+                }
             }
             if delay >= RETRY_DEADLINE.saturating_sub(started.elapsed()) {
                 bail!("Audit post dropped: retry delay exceeds deadline");
