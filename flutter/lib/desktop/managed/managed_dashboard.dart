@@ -11,10 +11,13 @@ import 'package:flutter_hbb/desktop/managed/managed_lan_page.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'managed_update_controller.dart';
 import 'managed_ui_style.dart';
+import 'managed_entry_visibility.dart';
 import 'package:window_manager/window_manager.dart';
 
 class ManagedDashboardPage extends StatefulWidget {
-  const ManagedDashboardPage({Key? key}) : super(key: key);
+  const ManagedDashboardPage({Key? key, this.managedEntries}) : super(key: key);
+
+  final ManagedEntryVisibility? managedEntries;
 
   @override
   State<ManagedDashboardPage> createState() => _ManagedDashboardPageState();
@@ -35,6 +38,9 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
   bool _managedLaunchBusy = false;
 
   bool _adminUnlocked = false;
+  late final ManagedEntryVisibility _managedEntries =
+      widget.managedEntries ?? ManagedEntryVisibility();
+  bool _unlockDialogOpen = false;
   int _tabIndex = 0;
   bool _passwordRefreshBusy = false;
   final _updates = ManagedUpdateController();
@@ -63,6 +69,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
   @override
   void initState() {
     super.initState();
+    _managedEntries.addListener(_onEntryVisibilityChanged);
     windowManager.setTitle('CatDesk');
     if (Platform.isWindows) windowManager.addListener(this);
     WidgetsBinding.instance.addObserver(this);
@@ -79,6 +86,10 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
         _lock();
       }
     });
+  }
+
+  void _onEntryVisibilityChanged() {
+    if (mounted) setState(() {});
   }
 
   void _onUpdateState() {
@@ -129,6 +140,8 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     _managedTargetController.dispose();
     _updates.removeListener(_onUpdateState);
     _updates.dispose();
+    _managedEntries.removeListener(_onEntryVisibilityChanged);
+    if (widget.managedEntries == null) _managedEntries.dispose();
     super.dispose();
   }
 
@@ -144,6 +157,15 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     if (Platform.isWindows && mounted) {
       unawaited(configureCatDeskMainWindow(
         management: _adminUnlocked, restoreSavedPosition: false));
+    }
+  }
+
+  @override
+  void onWindowClose() {
+    // The main-window owner normally handles this; also support a standalone
+    // dashboard without an injected controller.
+    if (widget.managedEntries == null) {
+      _managedEntries.reset(preserveAdmin: true);
     }
   }
 
@@ -392,19 +414,23 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
         final now = gFFI.serverModel.actualTemporaryPassword;
         if (now.isNotEmpty && now != before) return;
       }
-      if (mounted) showToast('密码尚未刷新，请稍后重试');
+      if (mounted) showToast('随机密码尚未刷新，请稍后重试');
     } catch (_) {
-      if (mounted) showToast('密码刷新失败，请稍后重试');
+      if (mounted) showToast('随机密码刷新失败，请稍后重试');
     } finally {
       if (mounted) setState(() => _passwordRefreshBusy = false);
     }
   }
 
   Future<void> _unlock({int initialTab = 1}) async {
+    if (_unlockDialogOpen || !_managedEntries.visible || _adminUnlocked) return;
+    _unlockDialogOpen = true;
+    final entryGeneration = _managedEntries.generation;
     final controller = TextEditingController();
     var errorText = '';
     var busy = false;
-    await showDialog<void>(
+    try {
+      await showDialog<void>(
       context: context,
       builder: (dialogContext) {
         return StatefulBuilder(
@@ -427,15 +453,22 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
                 }
                 return;
               }
-              if (mounted) {
-                setState(() {
-                  _adminUnlocked = true;
-                  _tabIndex = initialTab;
-                });
-                _recordAdminActivity();
+              // A hide/lock or dismissed dialog during native verification
+              // must not resurrect a hidden entry or unlock a stale window.
+              if (!mounted || !dialogContext.mounted) return;
+              if (!_managedEntries.visible ||
+                  _managedEntries.generation != entryGeneration) {
+                Navigator.of(dialogContext).pop();
+                return;
               }
-              if (dialogContext.mounted) Navigator.of(dialogContext).pop();
-              if (mounted) _syncWindowMode();
+              setState(() {
+                _adminUnlocked = true;
+                _tabIndex = initialTab;
+              });
+              _managedEntries.adminUnlocked();
+              _recordAdminActivity();
+              Navigator.of(dialogContext).pop();
+              _syncWindowMode();
             }
 
             return AlertDialog(
@@ -483,8 +516,11 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
           },
         );
       },
-    );
-    controller.dispose();
+      );
+    } finally {
+      _unlockDialogOpen = false;
+      controller.dispose();
+    }
   }
 
   void _lock() {
@@ -497,6 +533,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
       _tabIndex = 0;
       _managedLaunchBusy = false;
     });
+    _managedEntries.reset();
     _syncWindowMode();
   }
 
@@ -715,7 +752,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
           style: TextStyle(fontSize: large ? 20 : 13, height: 1.2,
             fontWeight: large ? FontWeight.w700 : FontWeight.w500))),
         if (rotate) IconButton(
-          tooltip: '刷新访问密码',
+          tooltip: '刷新随机密码',
           constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
           padding: const EdgeInsets.all(6),
           visualDensity: VisualDensity.compact,
@@ -820,7 +857,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     final remoteCard = _card(context, '远程访问', Icons.security_rounded,
       Column(mainAxisSize: MainAxisSize.min, children: [
         _accessField('CatDesk ID', id, large: true, compact: compactAccess),
-        _accessField('访问密码', accessPassword, large: true, rotate: true, compact: compactAccess),
+        _accessField('随机密码', accessPassword, large: true, rotate: true, compact: compactAccess),
         _accessField('IP 地址', endpoint, compact: compactAccess),
       ]));
 
@@ -998,7 +1035,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
                     icon: const Icon(Icons.lock_open_rounded, size: 19),
                     label: const Text('锁定'),
                   )
-                else
+                else if (_managedEntries.visible)
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
                       foregroundColor: _accent,
@@ -1029,7 +1066,12 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
               _stateLabel(connectStatus == 1 ? '已连接服务器' : connectStatus == 0 ? '连接中' : '网络异常',
                 connectStatus == 1 ? true : connectStatus == 0 ? null : false),
               const Spacer(),
-              Text('v$_version / Build $_build', style: Theme.of(context).textTheme.bodySmall),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _managedEntries.versionTapped,
+                child: Text('v$_version / Build $_build',
+                    style: Theme.of(context).textTheme.bodySmall),
+              ),
               const SizedBox(width: 8),
               SizedBox(height: 18, child: VerticalDivider(width: 1, color: _lineColor)),
               const SizedBox(width: 8),

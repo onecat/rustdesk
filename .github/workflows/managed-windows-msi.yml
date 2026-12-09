@@ -181,9 +181,13 @@ jobs:
           Push-Location ./flutter
           try {
             flutter pub get
-            flutter analyze --no-fatal-infos --no-fatal-warnings lib/desktop/managed/managed_dashboard.dart lib/desktop/managed/managed_lan_page.dart lib/desktop/managed/managed_diagnostics_page.dart lib/desktop/managed/managed_update_controller.dart lib/main.dart lib/common.dart lib/desktop/pages/desktop_tab_page.dart lib/desktop/pages/connection_page.dart lib/common/widgets/peer_tab_page.dart lib/common/widgets/peers_view.dart lib/desktop/managed/managed_ui_style.dart lib/utils/http_service.dart lib/desktop/pages/desktop_home_page.dart lib/desktop/pages/desktop_setting_page.dart
+            flutter analyze --no-fatal-infos --no-fatal-warnings lib/desktop/managed/managed_dashboard.dart lib/desktop/managed/managed_entry_visibility.dart test/managed_entry_visibility_test.dart lib/desktop/managed/managed_lan_page.dart lib/desktop/managed/managed_diagnostics_page.dart lib/desktop/managed/managed_update_controller.dart lib/main.dart lib/common.dart lib/desktop/pages/desktop_tab_page.dart lib/desktop/pages/connection_page.dart lib/common/widgets/peer_tab_page.dart lib/common/widgets/peers_view.dart lib/desktop/managed/managed_ui_style.dart lib/utils/http_service.dart lib/desktop/pages/desktop_home_page.dart lib/desktop/pages/desktop_setting_page.dart
             if ($LASTEXITCODE -ne 0) {
               throw "Managed Flutter dashboard analysis failed"
+            }
+            flutter test test/managed_entry_visibility_test.dart
+            if ($LASTEXITCODE -ne 0) {
+              throw "Managed hidden entry tests failed"
             }
           } finally {
             Pop-Location
@@ -346,7 +350,7 @@ jobs:
         env:
           CATDESK_API_TOKEN: ${{ secrets.CATDESK_API_TOKEN }}
         run: |
-          foreach ($suite in @("hbbs_http::managed_api::tests", "managed_config::managed_telemetry_tests", "managed_config::managed_windows_version_tests", "managed_assets::tests", "managed_software::tests", "managed_config::managed_network_tests", "updater::managed_network_tests", "rendezvous_mediator::tests::managed_relay_request_requires_private_endpoint", "managed_client_config::tests", "hbbs_http::sync::strategy_tests")) {
+          foreach ($suite in @("hbbs_http::managed_api::tests", "managed_config::managed_telemetry_tests", "managed_config::managed_windows_version_tests", "managed_assets::tests", "managed_software::tests", "managed_config::managed_network_tests", "updater::managed_network_tests", "rendezvous_mediator::tests::managed_relay_request_requires_private_endpoint", "managed_client_config::tests", "hbbs_http::sync::strategy_tests", "tray::tests")) {
             cargo test --locked --release --lib --features hwcodec,vram,flutter $suite -- --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw "Managed tests failed: $suite" }
           }

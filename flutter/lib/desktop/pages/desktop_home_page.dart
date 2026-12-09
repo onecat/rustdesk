@@ -13,6 +13,7 @@ import 'package:flutter_hbb/desktop/pages/connection_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/managed/managed_dashboard.dart';
+import 'package:flutter_hbb/desktop/managed/managed_entry_visibility.dart';
 import 'package:flutter_hbb/desktop/widgets/update_progress.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
@@ -27,7 +28,9 @@ import 'package:window_size/window_size.dart' as window_size;
 import '../widgets/button.dart';
 
 class DesktopHomePage extends StatefulWidget {
-  const DesktopHomePage({Key? key}) : super(key: key);
+  const DesktopHomePage({Key? key, this.managedEntries}) : super(key: key);
+
+  final ManagedEntryVisibility? managedEntries;
 
   @override
   State<DesktopHomePage> createState() => _DesktopHomePageState();
@@ -60,7 +63,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   Widget build(BuildContext context) {
     super.build(context);
     if (isWindows) {
-      return _buildBlock(child: const ManagedDashboardPage());
+      return _buildBlock(child: ManagedDashboardPage(managedEntries: widget.managedEntries));
     }
     final isIncomingOnly = bind.isIncomingOnly();
     return _buildBlock(

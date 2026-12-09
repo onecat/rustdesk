@@ -1,8 +1,4 @@
 use crate::client::translate;
-#[cfg(windows)]
-use crate::ipc::Data;
-#[cfg(windows)]
-use hbb_common::tokio;
 use hbb_common::{allow_err, log};
 use base::config::keys;
 use std::sync::{Arc, Mutex};
@@ -27,6 +23,11 @@ fn local_ipv4_for_tray() -> String {
         });
 
     ip.unwrap_or_else(|| "--".to_owned())
+}
+
+#[cfg(windows)]
+fn windows_tray_tooltip(ip: &str) -> String {
+    format!("CatDesk\nIP: {ip}")
 }
 
 pub fn start_tray() {
@@ -100,49 +101,27 @@ fn make_tray() -> hbb_common::ResultType<()> {
     } else {
         tray_menu.append_items(&[&open_i]).ok();
     }
+    #[cfg(not(windows))]
     let tooltip = |count: usize| {
-        #[cfg(windows)]
-        {
-            let ip = local_ipv4_for_tray();
-            if count == 0 {
-                format!(
-                    "CatDesk\nIP: {}\n{}",
-                    ip,
-                    translate("Service is running".to_owned()),
-                )
-            } else {
-                format!(
-                    "CatDesk\nIP: {}\n{} - {}",
-                    ip,
-                    translate("Ready".to_owned()),
-                    translate("{".to_string() + &format!("{count}") + "} sessions"),
-                )
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            if count == 0 {
-                format!(
-                    "{} {}",
-                    crate::get_app_name(),
-                    translate("Service is running".to_owned()),
-                )
-            } else {
-                format!(
-                    "{} - {}\n{}",
-                    crate::get_app_name(),
-                    translate("Ready".to_owned()),
-                    translate("{".to_string() + &format!("{count}") + "} sessions"),
-                )
-            }
+        if count == 0 {
+            format!(
+                "{} {}",
+                crate::get_app_name(),
+                translate("Service is running".to_owned()),
+            )
+        } else {
+            format!(
+                "{} - {}\n{}",
+                crate::get_app_name(),
+                translate("Ready".to_owned()),
+                translate("{".to_string() + &format!("{count}") + "} sessions"),
+            )
         }
     };
     let mut _tray_icon: Arc<Mutex<Option<TrayIcon>>> = Default::default();
 
     let menu_channel = MenuEvent::receiver();
     let tray_channel = TrayEvent::receiver();
-    #[cfg(windows)]
-    let (ipc_sender, ipc_receiver) = std::sync::mpsc::channel::<Data>();
 
     let open_func = move || {
         if cfg!(not(feature = "flutter")) {
@@ -171,13 +150,9 @@ fn make_tray() -> hbb_common::ResultType<()> {
     };
 
     #[cfg(windows)]
-    std::thread::spawn(move || {
-        start_query_session_count(ipc_sender.clone());
-    });
-    #[cfg(windows)]
     let mut last_click = std::time::Instant::now();
     #[cfg(windows)]
-    let mut current_session_count = 0usize;
+    let mut last_tooltip = String::new();
     #[cfg(windows)]
     let mut last_tooltip_refresh = std::time::Instant::now();
     #[cfg(target_os = "macos")]
@@ -198,10 +173,18 @@ fn make_tray() -> hbb_common::ResultType<()> {
             }
             // We create the icon once the event loop is actually running
             // to prevent issues like https://github.com/tauri-apps/tray-icon/issues/90
+            #[cfg(windows)]
+            let initial_tooltip = {
+                last_tooltip = windows_tray_tooltip(&local_ipv4_for_tray());
+                last_tooltip_refresh = std::time::Instant::now();
+                last_tooltip.clone()
+            };
+            #[cfg(not(windows))]
+            let initial_tooltip = tooltip(0);
             let mut builder = TrayIconBuilder::new()
                 .with_id(crate::get_app_name().to_lowercase())
                 .with_menu(Box::new(tray_menu.clone()))
-                .with_tooltip(tooltip(0))
+                .with_tooltip(initial_tooltip)
                 .with_icon(icon.clone());
             #[cfg(target_os = "macos")]
             {
@@ -292,66 +275,26 @@ fn make_tray() -> hbb_common::ResultType<()> {
         }
 
         #[cfg(windows)]
-        if let Ok(data) = ipc_receiver.try_recv() {
-            match data {
-                Data::ControlledSessionCount(count) => {
-                    current_session_count = count;
-                    _tray_icon
-                        .lock()
-                        .unwrap()
-                        .as_mut()
-                        .map(|t| t.set_tooltip(Some(tooltip(count))));
-                    last_tooltip_refresh = std::time::Instant::now();
-                }
-                _ => {}
-            }
-        }
-
-        #[cfg(windows)]
         if last_tooltip_refresh.elapsed() >= Duration::from_secs(10) {
-            _tray_icon
-                .lock()
-                .unwrap()
-                .as_mut()
-                .map(|t| t.set_tooltip(Some(tooltip(current_session_count))));
             last_tooltip_refresh = std::time::Instant::now();
+            if let Some(tray) = _tray_icon.lock().unwrap().as_mut() {
+                let next = windows_tray_tooltip(&local_ipv4_for_tray());
+                if next != last_tooltip && tray.set_tooltip(Some(next.clone())).is_ok() {
+                    last_tooltip = next;
+                }
+            }
         }
     });
 }
 
-#[cfg(windows)]
-#[tokio::main(flavor = "current_thread")]
-async fn start_query_session_count(sender: std::sync::mpsc::Sender<Data>) {
-    let mut last_count = 0;
-    loop {
-        if let Ok(mut c) = crate::ipc::connect(1000, "").await {
-            let mut timer = crate::rustdesk_interval(tokio::time::interval(Duration::from_secs(1)));
-            loop {
-                tokio::select! {
-                    res = c.next() => {
-                        match res {
-                            Err(err) => {
-                                log::error!("ipc connection closed: {}", err);
-                                break;
-                            }
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
 
-                            Ok(Some(Data::ControlledSessionCount(count))) => {
-                                if count != last_count {
-                                    last_count = count;
-                                    sender.send(Data::ControlledSessionCount(count)).ok();
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-
-                    _ = timer.tick() => {
-                        c.send(&Data::ControlledSessionCount(0)).await.ok();
-                    }
-                }
-            }
-        }
-        hbb_common::sleep(1.).await;
+    #[test]
+    fn windows_tray_tooltip_contains_only_name_and_ip() {
+        assert_eq!(windows_tray_tooltip("192.168.1.100"), "CatDesk\nIP: 192.168.1.100");
+        assert_eq!(windows_tray_tooltip("--"), "CatDesk\nIP: --");
     }
 }
 

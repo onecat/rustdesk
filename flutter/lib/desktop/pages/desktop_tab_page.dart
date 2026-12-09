@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
+import 'package:flutter_hbb/desktop/managed/managed_entry_visibility.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -96,8 +97,11 @@ class DesktopTabPage extends StatefulWidget {
   }
 
   static Future<void> onAddSetting(
-      {SettingsTabKey initialPage = SettingsTabKey.general}) async {
-    if (!await _verifySettingsPassword()) {
+      {SettingsTabKey initialPage = SettingsTabKey.general,
+      bool Function()? entryStillVisible}) async {
+    if (entryStillVisible != null && !entryStillVisible()) return;
+    if (!await _verifySettingsPassword() ||
+        (entryStillVisible != null && !entryStillVisible())) {
       return;
     }
     try {
@@ -117,8 +121,23 @@ class DesktopTabPage extends StatefulWidget {
   }
 }
 
-class _DesktopTabPageState extends State<DesktopTabPage> {
+class _DesktopTabPageState extends State<DesktopTabPage> with WindowListener {
   final tabController = DesktopTabController(tabType: DesktopTabType.main);
+  final _managedEntries = ManagedEntryVisibility();
+
+  void _onManagedEntryVisibilityChanged() {
+    if (_managedEntries.visible) return;
+    // Do not leave an open settings tab visible after the ordinary entry
+    // is hidden or management mode locks.
+    final index = tabController.state.value.tabs
+        .indexWhere((tab) => tab.key == kTabLabelSettingPage);
+    if (index >= 0) tabController.remove(index);
+  }
+
+  @override
+  void onWindowClose() {
+    if (isWindows) _managedEntries.reset(preserveAdmin: true);
+  }
 
   _DesktopTabPageState() {
     RemoteCountState.init();
@@ -131,6 +150,7 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
         closable: false,
         page: DesktopHomePage(
           key: const ValueKey(kTabLabelHomePage),
+          managedEntries: _managedEntries,
         )));
     if (!isWindows && bind.isIncomingOnly()) {
       tabController.onSelected = (key) {
@@ -149,6 +169,10 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
   void initState() {
     super.initState();
     // HardwareKeyboard.instance.addHandler(_handleKeyEvent);
+    if (isWindows) {
+      _managedEntries.addListener(_onManagedEntryVisibilityChanged);
+      windowManager.addListener(this);
+    }
   }
 
   /*
@@ -164,6 +188,11 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
   @override
   void dispose() {
     // HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
+    if (isWindows) {
+      windowManager.removeListener(this);
+      _managedEntries.removeListener(_onManagedEntryVisibilityChanged);
+    }
+    _managedEntries.dispose();
     Get.delete<DesktopTabController>();
 
     super.dispose();
@@ -177,13 +206,26 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
             body: DesktopTab(
               controller: tabController,
               showMaximize: !isWindows,
-              tail: Offstage(
-                offstage: bind.isIncomingOnly() || bind.isDisableSettings(),
-                child: ActionIcon(
-                  message: 'Settings',
-                  icon: IconFont.menu,
-                  onTap: () => DesktopTabPage.onAddSetting(),
-                  isClose: false,
+              tail: AnimatedBuilder(
+                animation: _managedEntries,
+                builder: (context, _) => Offstage(
+                  offstage: bind.isIncomingOnly() || bind.isDisableSettings() ||
+                      (isWindows && !_managedEntries.visible),
+                  child: ActionIcon(
+                    message: 'Settings',
+                    icon: IconFont.menu,
+                    onTap: () {
+                      if (!isWindows) {
+                        DesktopTabPage.onAddSetting();
+                        return;
+                      }
+                      final generation = _managedEntries.generation;
+                      DesktopTabPage.onAddSetting(entryStillVisible: () =>
+                          mounted && _managedEntries.visible &&
+                          _managedEntries.generation == generation);
+                    },
+                    isClose: false,
+                  ),
                 ),
               ),
             )));
