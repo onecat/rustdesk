@@ -551,7 +551,7 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --target "$SOURCE_SHA" \
               --title "CatDesk ${MANAGED_VERSION}" \
-              --notes "CatDesk ${MANAGED_VERSION} (Build ${MANAGED_BUILD}), based on RustDesk 1.5.3. Retains authenticated R10 telemetry and adds low-frequency hardware, operating system, storage and network asset inventory. SHA-256: $MSI_SHA256" \
+              --notes "CatDesk ${MANAGED_VERSION} (Build ${MANAGED_BUILD}), based on RustDesk 1.5.3. Adds daily software inventory, asset freshness metadata and dashboard refresh fixes while retaining R11 hardware inventory. SHA-256: $MSI_SHA256" \
               --latest
           fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$SOURCE_SHA"
