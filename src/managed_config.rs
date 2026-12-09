@@ -641,6 +641,7 @@ pub(crate) fn apply() {
     {
         let mut local = config::OVERWRITE_LOCAL_SETTINGS.write().unwrap();
         local.insert(keys::OPTION_ENABLE_CHECK_UPDATE.to_owned(), "N".to_owned());
+        local.insert(keys::OPTION_ENABLE_WEBRTC.to_owned(), "N".to_owned());
     }
 
     // These are user-overridable defaults, not enforced settings.
