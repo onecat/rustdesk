@@ -592,6 +592,93 @@ fn default_ipv4_gateway() -> Option<String> {
         && ip != Ipv4Addr::BROADCAST).then(|| ip.to_string())
 }
 
+// Read only from the successful IP Helper call's live, bounded buffer.
+fn adapter_model(base: *const u8, len: usize, ptr: *const u16) -> Option<String> {
+    let mut value = Vec::new();
+    for i in 0..=MAX_TEXT {
+        let p = ptr.wrapping_add(i);
+        if !within_buffer(base, len, p) { return None; }
+        let ch = unsafe { *p };
+        if ch == 0 {
+            return text(&String::from_utf16_lossy(&value));
+        }
+        if i == MAX_TEXT { return None; }
+        value.push(ch);
+    }
+    None
+}
+
+// AdapterName is normally the braced interface GUID. Only accept that exact
+// format; never use an arbitrary adapter name as a registry path.
+fn adapter_guid(base: *const u8, len: usize, ptr: *const u8) -> Option<String> {
+    const GUID_LEN: usize = 38;
+    if !bytes_within(base, len, ptr, GUID_LEN + 1) { return None; }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, GUID_LEN + 1) };
+    if bytes[0] != b'{' || bytes[GUID_LEN - 1] != b'}' || bytes[GUID_LEN] != 0 {
+        return None;
+    }
+    let value = std::str::from_utf8(&bytes[1..GUID_LEN - 1]).ok()?;
+    normalized_uuid(value).map(|guid| format!("{{{guid}}}"))
+}
+
+fn bounded_device_string(buffer: &[u16], size_bytes: u32) -> Option<String> {
+    let size = size_bytes as usize;
+    if size < 2 || size % 2 != 0 || size / 2 > buffer.len() { return None; }
+    let units = &buffer[..size / 2];
+    if units.last() != Some(&0) || units[..units.len() - 1].contains(&0) {
+        return None;
+    }
+    String::from_utf16(&units[..units.len() - 1]).ok()
+}
+
+// Resolve the exact interface's PnP instance via its connection registry key,
+// then use the documented device manufacturer property. Do not infer a
+// manufacturer from the MAC prefix, description, or driver provider.
+fn adapter_manufacturer(guid: &str) -> Option<String> {
+    use winapi::um::cfgmgr32::{
+        CM_Get_DevNode_Registry_PropertyW, CM_Locate_DevNodeW,
+        CM_DRP_MFG, CM_LOCATE_DEVNODE_NORMAL, CR_SUCCESS,
+    };
+    use windows::Win32::System::Registry::{HKEY, REG_SZ, REG_VALUE_TYPE, RegQueryValueExW};
+    let key = registry_key(&format!(
+        r"SYSTEM\CurrentControlSet\Control\Network\{{4d36e972-e325-11ce-bfc1-08002be10318}}\{guid}\Connection"
+    ))?;
+    // Fixed stack buffers; a missing/non-string/oversize value is unknown,
+    // not a reason to fail the IP/MAC inventory.
+    let name: Vec<u16> = "PnpInstanceID".encode_utf16().chain(Some(0)).collect();
+    let mut instance = [0u16; 512];
+    let mut size = std::mem::size_of_val(&instance) as u32;
+    let mut kind = REG_VALUE_TYPE::default();
+    let status = unsafe {
+        RegQueryValueExW(HKEY(key.raw_handle() as _), PCWSTR(name.as_ptr()), None,
+            Some(&mut kind), Some(instance.as_mut_ptr().cast()), Some(&mut size))
+    };
+    if status.0 != 0 || kind != REG_SZ {
+        return None;
+    }
+    let instance_id = bounded_device_string(&instance, size)?;
+    if instance_id.is_empty() || instance_id.chars().any(char::is_control) {
+        return None;
+    }
+    let mut device_id: Vec<u16> = instance_id.encode_utf16().chain(Some(0)).collect();
+    let mut node = 0;
+    if unsafe { CM_Locate_DevNodeW(&mut node, device_id.as_mut_ptr(), CM_LOCATE_DEVNODE_NORMAL) } != CR_SUCCESS {
+        return None;
+    }
+    let mut manufacturer = [0u16; MAX_TEXT + 1];
+    let mut size = std::mem::size_of_val(&manufacturer) as u32;
+    let mut kind = 0;
+    let status = unsafe {
+        CM_Get_DevNode_Registry_PropertyW(node, CM_DRP_MFG, &mut kind,
+            manufacturer.as_mut_ptr().cast(), &mut size, 0)
+    };
+    if status != CR_SUCCESS || kind != REG_SZ.0 { return None; }
+    let value = bounded_device_string(&manufacturer, size)?;
+    // Do not expose unresolved indirect resource strings as manufacturer names.
+    if value.trim_start().starts_with('@') { return None; }
+    text(&value)
+}
+
 fn collect_adapters(active_only: bool) -> Option<Vec<Value>> {
     // Windows recommends an initial 15 KiB buffer; cap growth and retries.
     let mut size = 15 * 1024u32;
@@ -680,10 +767,18 @@ fn collect_adapters(active_only: bool) -> Option<Vec<Value>> {
         ipv4.sort(); ipv4.dedup(); ipv6.sort(); ipv6.dedup();
         if ipv4.len() > MAX_ROWS || ipv6.len() > MAX_ROWS { return None; }
         if ipv4.is_empty() && ipv6.is_empty() && mac.is_none() { continue; }
-        adapters.push(json!({
+        let mut adapter = json!({
             "index": index, "name": name, "type": adapter_type(row.IfType),
             "mac_address": mac, "ipv4": ipv4, "ipv6": ipv6,
-        }));
+        });
+        // Only enrich the 10-minute asset inventory. The existing 60-second
+        // telemetry path must retain its exact fields and cost.
+        if !active_only {
+            adapter["model"] = json!(adapter_model(base, len, row.Description.0));
+            adapter["manufacturer"] = json!(adapter_guid(base, len, row.AdapterName.0)
+                .and_then(|guid| adapter_manufacturer(&guid)));
+        }
+        adapters.push(adapter);
     }
     adapters.sort_by_cached_key(|v| v.to_string());
     Some(adapters)
@@ -709,6 +804,31 @@ fn collect_dynamic() -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn adapter_identity_and_model_are_bounded() {
+        let guid = b"{12345678-1234-1234-1234-123456789ABC}\0";
+        let base = guid.as_ptr();
+        assert_eq!(adapter_guid(base, guid.len(), base).as_deref(),
+            Some("{12345678-1234-1234-1234-123456789abc}"));
+        assert_eq!(adapter_guid(base, guid.len() - 1, base), None);
+        assert_eq!(adapter_guid(base, guid.len(), base.wrapping_add(1)), None);
+        assert_eq!(adapter_guid(base, guid.len(), std::ptr::null()), None);
+        let invalid = b"{12345678-1234-1234-1234-12345678/abc}\0";
+        assert_eq!(adapter_guid(invalid.as_ptr(), invalid.len(), invalid.as_ptr()), None);
+        let name: Vec<u16> = "Intel(R) Ethernet".encode_utf16().chain(Some(0)).collect();
+        let base = name.as_ptr().cast::<u8>();
+        let len = name.len() * 2;
+        assert_eq!(adapter_model(base, len, name.as_ptr()).as_deref(), Some("Intel(R) Ethernet"));
+        assert_eq!(adapter_model(base, len - 2, name.as_ptr()), None);
+        assert_eq!(adapter_model(base, len, std::ptr::null()), None);
+        assert_eq!(adapter_model(base, len, base.wrapping_add(1).cast()), None);
+        assert_eq!(bounded_device_string(&[65, 0], 4).as_deref(), Some("A"));
+        assert_eq!(bounded_device_string(&[65, 0], 3), None);
+        assert_eq!(bounded_device_string(&[65, 0], 6), None);
+        assert_eq!(bounded_device_string(&[65, 0, 66, 0], 8), None);
+        assert_eq!(bounded_device_string(&[65, 66], 4), None);
+    }
+
     #[test]
     fn placeholder_and_uuid_normalization() {
         assert_eq!(text(" To Be Filled By O.E.M. "), None);
@@ -792,7 +912,16 @@ mod tests {
     fn native_local_inventory_smoke() {
         let (volumes, _) = collect_volumes();
         assert!(volumes.is_array(), "local volume enumeration unavailable");
-        assert!(collect_adapters(false).is_some(), "local adapter enumeration failed");
+        let adapters = collect_adapters(false).expect("local adapter enumeration failed");
+        for adapter in &adapters {
+            for field in ["model", "manufacturer"] {
+                let value = adapter.get(field).expect("missing adapter metadata field");
+                assert!(value.is_null() || value.is_string());
+            }
+        }
+        for adapter in collect_adapters(true).expect("local active adapter enumeration failed") {
+            assert!(adapter.get("model").is_none() && adapter.get("manufacturer").is_none());
+        }
         let conn = connect_wmi().expect("local WMI connection unavailable");
         let rows = query(Some(&conn.service), "Win32_OperatingSystem",
             &[("Caption", "name", Text)], "", Instant::now() + Duration::from_secs(20))

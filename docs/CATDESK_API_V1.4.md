@@ -39,3 +39,33 @@
 - 旧 strategy 失败不推进 modified_at，但不再跳过独立的 V1.4 回执及请求；非法 get_config 类型不清除待上报快照。
 - 对同时读写任务丢弃旧快照，防止写入过程中发送旧值。配置文件写入使用已限制大小的同一序列化字节及同目录临时文件，失败时尽力清理，实际替换前再次检查身份与源配置，发现并发变化则拒绝；仍不是跨进程原子 CAS。新增失败清理、取消及非法读取标志测试。
 - 此次只修复现有三项配置管理的直接缺陷，不扩展配置白名单、安装版 IPC 或生产后端。编译和实机验证未完成。
+
+
+## R13 硬件资产补充：网卡型号及制造商
+
+在 V1.2/V1.3 已有 POST /api/sysinfo 的 asset_inventory.dynamic.network_adapters[] 中追加两个可选字段。schema 仍为 1，原 index/name/type/mac_address/ipv4/ipv6 字段及默认网关保持不变。
+
+| 字段 | JSON 类型 | 来源及语义 |
+|---|---|---|
+| model | string/null | Windows IP Helper 的 IP_ADAPTER_ADDRESSES_LH.Description，系统登记的适配器描述/型号，与 name（FriendlyName，接口别名）不同；虚拟接口可能返回虚拟设备描述 |
+| manufacturer | string/null | 以当前适配器 AdapterName GUID 匹配连接注册表 PnpInstanceID，读取 PnP CM_DRP_MFG 制造商属性；不是 MAC OUI、驱动提供商或名称推断 |
+
+示例（仅展示 network_adapters 中的一项）：
+
+```json
+{
+  "index": 12,
+  "name": "以太网",
+  "model": "Intel(R) Ethernet Connection I219-LM",
+  "manufacturer": "Intel",
+  "type": "Ethernet",
+  "mac_address": "02:11:22:33:44:55",
+  "ipv4": ["192.168.1.100"],
+  "ipv6": []
+}
+```
+
+- 两字段均允许 null；GUID/设备映射不存在、访问失败、未知占位值、超长或未解析资源字符串时不猜测。缺失不代表网卡不存在。旧客户端可不含字段；后台保留最后已知值并区分未知。
+- 仅原动态资产 worker 每 10 分钟及既有主动刷新时读取；不增加 WMI 查询、依赖、线程、轮询、HTTP 请求或外部访问。60 秒基础 IP/MAC 遥测仍使用原字段及路径。
+- 每次最多原 64 个适配器，额外字符串及本地读取有界，继续遵循原动态组 64 KiB 上限及变化上报/退避规则。设备实例 ID 只用于本机匹配，不上报。
+- Windows 10/11/Server、物理/虚拟/VPN 多网卡、缺失制造商及服务/便携模式需专项测试；代码及文档已更新，Windows 构建和实机联调尚未确认通过。

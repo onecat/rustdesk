@@ -280,3 +280,5 @@ R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身�
 
 - V1.4：复用心跳的 get_config、client_config、set_config、config_result、config_ack；固定低风险显示字段与有界内存回执，不增加 API 路径或轮询。
 - 非提升权限的便携主进程配置读写候选；安装版用户作用域适配及后台实现尚缺，禁止宣称完整支持。详见 [V1.4 候选契约](docs/CATDESK_API_V1.4.md)。R12/R10 基线和发布状态不变。
+
+- R13 资产补充：`asset_inventory.dynamic.network_adapters[]` 新增 `model`、`manufacturer`（可为 null），复用原动态资产采集 worker；基础遥测不变。见 [API V1.4](docs/CATDESK_API_V1.4.md#r13-硬件资产补充网卡型号及制造商)。待 Windows 实测。
