@@ -40,3 +40,7 @@
 已重新读取远程源码及差异，确认本轮仅修改七个直接相关文件（加本报告）；未修改 Cargo.toml/Cargo.lock、现有连接协议、更新架构或发布门禁。确认软件周期、主动请求不触发采集、限量与权限、请求取消、Hash 对应、独立刷新组、单调时钟、版本 Build 1027、TLS 及测试门禁。新增四项测试（软件三项、系统盘一项），五组共 26 个测试函数（API 3、Windows 版本 2、遥测 4、硬件资产 10、软件资产 7），不是已执行通过数量。winreg 0.11.0 的权限常量及 raw_handle 已核对；Windows 原生 API 行为已核对官方文档，锁定 windows 0.61.1 的完整编译仍由 CI 验证。
 
 #73 属于 Review 前源码。本报告提交触发新的测试构建。静态检查未发现其他明确阻断问题，但修正版 Windows 编译/测试/MSI、托盘实机回归、生产 API V1.3 联调、性能和 AV/EDR 实测尚未完成，不判定整体 Review 通过。Stable 仍为 R10 / Build 1025，不发布正式版。
+
+## CI follow-up — 2026-12-09
+
+Initial R12 #73: all focused tests, Rust/Flutter build and MSI upload succeeded. Review candidate #74: Flutter analysis and dependencies succeeded, Rust lib-test compilation failed before tests ran (E0573/E0574/E0412/E0433; six diagnostics from one platform-specific lazy_static macro declaration issue). Corrected in b11780880826c8916a8d42a56ff04d670f7fb6b3: put non-Windows Disks in a separately cfg-gated macro invocation; Windows cache uses a const-initialized static Mutex. No change to data acquisition, refresh cadence, API, dependencies, or release gate. Readback and minimal diff verified. This follow-up triggers a fresh test-only build. R12 final acceptance remains pending successful compilation, tests, MSI, real device/AV/EDR checks and backend interoperability. Stable unchanged. CI additionally warns RUSTDESK_ADMIN_PASSWORD is unset and uses the existing remote-access-password fallback; existing configuration behavior, not changed in this correction.
