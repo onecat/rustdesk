@@ -491,6 +491,19 @@ pub fn register_switch_grant(switch_uuid: String) {
                 "signature": crate::encode64(signature.to_bytes()),
             })
             .to_string();
+            #[cfg(target_os = "windows")]
+            let response = match super::managed_api::post(url.clone(), body).await {
+                Ok(response) if (200..300).contains(&response.status) => response.body,
+                Ok(response) => {
+                    log::warn!("Switch grant rejected (HTTP {})", response.status);
+                    return;
+                }
+                Err(_) => {
+                    log::warn!("Strict switch grant request failed");
+                    return;
+                }
+            };
+            #[cfg(not(target_os = "windows"))]
             let response = match crate::post_request(url.clone(), body, "").await {
                 Ok(response) => response,
                 Err(e) => {
