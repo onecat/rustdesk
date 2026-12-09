@@ -2775,6 +2775,9 @@ pub async fn test_ipv6() -> Option<tokio::task::JoinHandle<()>> {
         {
             return None;
         }
+        // Invalidate the previous address before a new observation. A failed
+        // route probe must not advertise an address from an old network.
+        cached.0 = None;
         cached.1 = Some(Instant::now());
     }
 
