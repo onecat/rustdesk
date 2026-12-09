@@ -38,13 +38,19 @@ lazy_static::lazy_static! {
     /// Reuse one sysinfo instance so CPU utilization has a previous sample and
     /// the dashboard does not repeatedly rebuild expensive system state.
     static ref MANAGED_SYSTEM_INFO: Mutex<System> = Mutex::new(System::new());
-    #[cfg(not(target_os = "windows"))]
-    static ref MANAGED_DISKS: Mutex<Disks> = Mutex::new(Disks::new());
-    #[cfg(target_os = "windows")]
-    static ref MANAGED_DASHBOARD_DISK: Mutex<Option<(u64, u64)>> = Mutex::new(None);
     static ref MANAGED_LAN_ROUTES: Mutex<HashMap<String, ManagedLanRoute>> =
         Mutex::new(HashMap::new());
 }
+
+// Apply cfg to the whole macro invocation, not an individual static ref:
+// lazy_static's generated impls do not all inherit per-entry attributes.
+#[cfg(not(target_os = "windows"))]
+lazy_static::lazy_static! {
+    static ref MANAGED_DISKS: Mutex<Disks> = Mutex::new(Disks::new());
+}
+
+#[cfg(target_os = "windows")]
+static MANAGED_DASHBOARD_DISK: Mutex<Option<(u64, u64)>> = Mutex::new(None);
 
 #[derive(Clone, Default)]
 struct ManagedLanRoute {
