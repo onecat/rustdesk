@@ -96,7 +96,7 @@ impl Collector {
         self.last_attempt_at = Some(collected_at);
         let (changed, complete) = match result {
             Some((value, complete)) => {
-                let value = bounded_section(value);
+                let (value, encoded) = bounded_section(value);
                 let complete = complete && !value.is_null();
                 self.collected_at = Some(collected_at);
                 self.complete = Some(complete);
@@ -108,9 +108,8 @@ impl Collector {
                 // Hash only changed content, never on every heartbeat.
                 if changed || self.content_hash.is_none() {
                     use sha2::{Digest, Sha256};
-                    self.content_hash = self.snapshot.as_ref()
-                        .and_then(|v| serde_json::to_vec(v).ok())
-                        .map(|bytes| format!("{:x}", Sha256::digest(bytes)));
+                    // Reuse the bytes already produced for the size check.
+                    self.content_hash = Some(format!("{:x}", Sha256::digest(&encoded)));
                 }
                 (changed, complete)
             }
@@ -211,12 +210,13 @@ impl AssetInventory {
     }
 }
 
-fn bounded_section(value: Value) -> Value {
-    if serde_json::to_vec(&value).map_or(false, |v| v.len() <= MAX_SECTION_BYTES) {
-        value
-    } else {
-        log::warn!("CatDesk asset section exceeded size limit");
-        Value::Null
+fn bounded_section(value: Value) -> (Value, Vec<u8>) {
+    match serde_json::to_vec(&value) {
+        Ok(encoded) if encoded.len() <= MAX_SECTION_BYTES => (value, encoded),
+        _ => {
+            log::warn!("CatDesk asset section exceeded size limit");
+            (Value::Null, b"null".to_vec())
+        }
     }
 }
 
@@ -739,7 +739,11 @@ mod tests {
         assert!(due(None, now, STATIC_INTERVAL));
         assert!(!due(Some(now), now, FORCE_INTERVAL));
         assert!(due(Some(now), now + FORCE_INTERVAL, FORCE_INTERVAL));
-        assert!(bounded_section(json!({"data":"x".repeat(MAX_SECTION_BYTES)})).is_null());
+        let (value, bytes) = bounded_section(json!({"data":"x".repeat(MAX_SECTION_BYTES)}));
+        assert!(value.is_null());
+        assert_eq!(bytes, b"null");
+        let (value, bytes) = bounded_section(json!({"model":"A"}));
+        assert_eq!(bytes, serde_json::to_vec(&value).unwrap());
     }
 
     #[test]
