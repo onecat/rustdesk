@@ -60,7 +60,7 @@ hash = 客户端稳定序列化 inventory 对象的 SHA-256；不包含采集时
 
 ## 2.1 网络收敛：保留角色切换接口
 
-Windows R12 网络收敛候选将原 `POST /api/switch-grant` 纳入同一固定 HTTPS 主机、443 端口及 Bearer CATDESK_API_TOKEN 认证。原设备签名、id、switch_code_verifier、timestamp、signature 字段不变；429 独立退避，401/403 共用原认证冷却。成功响应应为 2xx JSON，含 accepted 布尔值；若需校时重签，返回 accepted=false 和 server_time（Unix 秒），仅重试一次。原通用 HTTP/TCP 代理回退关闭。服务端需确认接口和认证兼容；没有实现该接口时仅该角色切换登记请求失败，不改变普通心跳接口。
+Windows R12 网络收敛候选将原 `POST /api/switch-grant` 纳入同一固定 HTTPS 主机、443 端口及 Bearer CATDESK_API_TOKEN 认证。原设备签名、id、switch_code_verifier、timestamp、signature 字段不变；429、401/403 均独立退避，避免不支持此可选接口的旧后台影响正常遥测；此接口不额外保留常驻 HTTP 连接池。成功响应应为 2xx JSON，含 accepted 布尔值；若需校时重签，返回 accepted=false 和 server_time（Unix 秒），仅重试一次。原通用 HTTP/TCP 代理回退关闭。服务端需确认接口和认证兼容；没有实现该接口时仅该角色切换登记请求失败，不改变普通心跳接口。
 
 Windows 账号/OIDC、地址簿通用 HTTP、录像上传、Telegram、官方旧版更新入口已禁用；保留本地录像、TOTP、正常远控及资产上报。详见 [R12 网络访问策略](managed-1.5.3-R12-network-policy.md)。
 
