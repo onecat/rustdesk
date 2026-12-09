@@ -17,7 +17,7 @@ POST /api/inventory/software
 Authorization: Bearer <原有 CATDESK_API_TOKEN>
 Content-Type: application/json
 
-严格 HTTPS、固定原域名/443、七条精确路径白名单、证书校验、拒绝重定向和匿名回退。软件 429 使用独立冷却，不暂停心跳；401/403 继续共享认证冷却。
+严格 HTTPS、固定原域名/443、八条精确路径白名单、证书校验、拒绝重定向和匿名回退。软件 429 使用独立冷却，不暂停心跳；401/403 继续共享认证冷却。
 
 示例（hash 为示意）：
 ```json
@@ -57,6 +57,12 @@ Content-Type: application/json
 ```
 
 hash = 客户端稳定序列化 inventory 对象的 SHA-256；不包含采集时间、设备 ID、版本或上报时间。服务端可按设备与 hash 幂等存储，不依赖跨语言重新序列化的字节一致性。Hash 是客户端本次规范编码的内容标识，未发布的 R12 候选间编码顺序调整可能导致一次性 Hash 变化；字段和语义不变。仅内容/覆盖状态变化、首次采集、设备身份/地址变化、缓存未确认或符合间隔的缓存重发触发完整上传。HTTP 2xx 且正文严格为 SOFTWARE_UPDATED 才确认；软件响应累计读取上限为该确认文本的 16 字节，其他接口原上限不变；其他结果保持待上传，正常失败至少 120 秒重试，400/404/405/413/422 或无效成功确认至少 1 小时重试，尊重 Retry-After。不会因上传失败重新扫描。后台响应 heartbeat 可含 {"software_inventory":true} 请求缓存重发，不绕过 24 小时采集计划。服务器必须先支持此接口，否则客户端退避且软件清单不可用。
+
+## 2.1 网络收敛：保留角色切换接口
+
+Windows R12 网络收敛候选将原 `POST /api/switch-grant` 纳入同一固定 HTTPS 主机、443 端口及 Bearer CATDESK_API_TOKEN 认证。原设备签名、id、switch_code_verifier、timestamp、signature 字段不变；429 独立退避，401/403 共用原认证冷却。成功响应应为 2xx JSON，含 accepted 布尔值；若需校时重签，返回 accepted=false 和 server_time（Unix 秒），仅重试一次。原通用 HTTP/TCP 代理回退关闭。服务端需确认接口和认证兼容；没有实现该接口时仅该角色切换登记请求失败，不改变普通心跳接口。
+
+Windows 账号/OIDC、地址簿通用 HTTP、录像上传、Telegram、官方旧版更新入口已禁用；保留本地录像、TOTP、正常远控及资产上报。详见 [R12 网络访问策略](managed-1.5.3-R12-network-policy.md)。
 
 ## 3. 硬件与软件时效性
 原 heartbeat 频率 15s/3s 不变，增加小型状态对象 asset_inventory_status 和 software_inventory_status，不含完整清单。
