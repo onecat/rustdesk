@@ -1016,6 +1016,8 @@ def main():
         return
 
     if os.name == "nt":
+        if args.skip_cargo:
+            parser.error("Managed Windows builds must compile the network policy; --skip-cargo is not supported")
         subprocess.check_call([sys.executable, "scripts/managed_network_policy.py"])
 
     if os.path.exists(exe_path):
