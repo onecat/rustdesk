@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, io, thread::JoinHandle, time::{Duration, Instant}};
-use winreg::{enums::{HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY}, RegKey};
+use winreg::{enums::{HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_WOW64_32KEY, KEY_WOW64_64KEY}, RegKey};
 use windows::{core::PCWSTR, Win32::System::Registry::{HKEY, REG_VALUE_TYPE, REG_SZ,
     REG_EXPAND_SZ, REG_DWORD, RegQueryValueExW}};
 use crate::hbbs_http::managed_api::{self, Response};
@@ -69,6 +69,7 @@ fn raw(key: &RegKey, name: &str) -> io::Result<Option<(REG_VALUE_TYPE, Vec<u8>)>
     };
     match rc.0 {
         0 if len as usize <= buffer.len() => Ok(Some((kind, buffer[..len as usize].to_vec()))),
+        0 => Err(io::Error::new(io::ErrorKind::InvalidData, "registry value length")),
         2 => Ok(None),
         n => Err(io::Error::from_raw_os_error(n as i32)),
     }
@@ -78,8 +79,15 @@ fn string(key: &RegKey, name: &str, max_chars: usize, complete: &mut bool) -> Op
     match raw(key, name) {
         Ok(Some((kind, bytes))) if (kind == REG_SZ || kind == REG_EXPAND_SZ) && bytes.len() % 2 == 0 => {
             let utf16: Vec<u16> = bytes.chunks_exact(2)
-                .map(|b| u16::from_le_bytes([b[0], b[1]])).take_while(|c| *c != 0).collect();
-            match String::from_utf16(&utf16) {
+                .map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+            // REG_SZ may lack a terminator. Embedded NUL followed by data
+            // is malformed, not a valid shortened software identity.
+            let end = utf16.iter().position(|c| *c == 0).unwrap_or(utf16.len());
+            if utf16[end..].iter().any(|c| *c != 0) {
+                *complete = false;
+                return None;
+            }
+            match String::from_utf16(&utf16[..end]) {
                 Ok(value) => {
                     if value.chars().count() > max_chars { *complete = false; }
                     clean(&value, max_chars)
@@ -124,7 +132,7 @@ impl Scan {
 fn scan_view(root: &RegKey, path: &str, flags: u32, scope: &'static str,
     view: &'static str, scan: &mut Scan, deadline: Instant) -> bool {
     if scan.limited || Instant::now() >= deadline { return false; }
-    let root = match root.open_subkey_with_flags(path, KEY_READ | flags) {
+    let root = match root.open_subkey_with_flags(path, KEY_ENUMERATE_SUB_KEYS | flags) {
         Ok(key) => key,
         Err(e) if e.raw_os_error() == Some(2) => return true,
         Err(_) => return false,
@@ -137,7 +145,7 @@ fn scan_view(root: &RegKey, path: &str, flags: u32, scope: &'static str,
         }
         scan.visited += 1;
         let name = match key { Ok(name) => name, Err(_) => { complete = false; break; } };
-        let entry = match root.open_subkey_with_flags(&name, KEY_READ | flags) {
+        let entry = match root.open_subkey_with_flags(&name, KEY_QUERY_VALUE | flags) {
             Ok(key) => key, Err(_) => { complete = false; continue; }
         };
         let Some(display) = string(&entry, "DisplayName", 256, &mut complete) else { continue; };
@@ -190,8 +198,14 @@ fn collect() -> Option<Snapshot> {
         if !user_sid(&sid) { continue; }
         if loaded_users >= MAX_HIVES { user_complete = false; break; }
         loaded_users += 1;
-        let path = format!(r"{}\{}", sid, UNINSTALL);
-        user_complete &= scan_view(&users, &path, KEY_WOW64_64KEY, "user", "shared", &mut scan, deadline);
+        // Open the hive itself first. A disappeared/inaccessible hive is
+        // not the same as a present hive with no Uninstall key.
+        match users.open_subkey_with_flags(&sid, KEY_ENUMERATE_SUB_KEYS | KEY_WOW64_64KEY) {
+            Ok(hive) => {
+                user_complete &= scan_view(&hive, UNINSTALL, KEY_WOW64_64KEY, "user", "shared", &mut scan, deadline);
+            }
+            Err(_) => user_complete = false,
+        }
     }
     let complete = machine64 && machine32 && user_complete && !scan.limited;
     // A failed read of both machine views without usable observations is not
@@ -210,6 +224,23 @@ fn collect() -> Option<Snapshot> {
         "complete": complete,
     }).to_string();
     Some(Snapshot { collected_at: unix_now(), complete, hash: digest(canonical.as_bytes()), canonical })
+}
+
+fn upload_body(snapshot: &Snapshot, id: &str, uuid: &str) -> String {
+    let mut header = json!({
+        "schema": 1, "id": id, "uuid": uuid,
+        "managed_version": crate::managed_config::MANAGED_VERSION,
+        "managed_build": crate::managed_config::MANAGED_BUILD,
+        "collected_at": snapshot.collected_at, "hash": snapshot.hash,
+    }).to_string();
+    // Header is a locally constructed JSON object, canonical is generated
+    // exclusively by serde_json in collect(), never received from the server.
+    header.pop();
+    header.reserve(snapshot.canonical.len() + 14);
+    header.push_str(",\"inventory\":");
+    header.push_str(&snapshot.canonical);
+    header.push('}');
+    header
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -247,8 +278,22 @@ impl SoftwareInventory {
         }
     }
 
+    pub(crate) fn cancel_upload(&mut self) {
+        if let Some((_, task)) = self.uploading.as_ref() {
+            // Keep the handle until it finishes; never overlap a cancelled
+            // upload with a replacement. Cancellation cannot retract bytes
+            // already accepted by the server.
+            task.abort();
+        }
+    }
+
     pub(crate) async fn tick(&mut self, url: &str, id: &str, uuid: &str) {
         let now = Instant::now();
+        let endpoint = url.strip_suffix("/api/heartbeat").map(|base| format!("{base}/api/inventory/software"));
+        if self.uploading.as_ref().map_or(false, |(key, _)|
+            endpoint.as_ref() != Some(&key.url) || key.id != id || key.uuid != uuid) {
+            self.cancel_upload();
+        }
         if self.worker.as_ref().map_or(false, |w| w.is_finished()) {
             if let Some(worker) = self.worker.take() {
                 let result = worker.join().ok().flatten();
@@ -296,6 +341,9 @@ impl SoftwareInventory {
                         self.upload_after = Some(Instant::now() + response.retry_after.unwrap_or(minimum).max(minimum));
                         log::warn!("CatDesk software inventory upload rejected (HTTP {})", response.status);
                     }
+                    Err(e) if e.is_cancelled() => {
+                        // Intentional cancellation is not a transport failure.
+                    }
                     _ => {
                         self.upload_after = Some(Instant::now() + UPLOAD_RETRY);
                         log::warn!("CatDesk software inventory upload failed");
@@ -307,19 +355,14 @@ impl SoftwareInventory {
             return;
         }
         let Some(snapshot) = self.snapshot.as_ref() else { return; };
-        let Some(base) = url.strip_suffix("/api/heartbeat") else { return; };
-        let key = UploadKey { url: format!("{base}/api/inventory/software"), id: id.to_owned(),
+        let Some(endpoint) = endpoint else { return; };
+        let key = UploadKey { url: endpoint, id: id.to_owned(),
             uuid: uuid.to_owned(), hash: snapshot.hash.clone() };
         if self.acknowledged.as_ref() == Some(&key) { return; }
-        // Only the bounded, canonical snapshot is retained; timestamp not in hash.
-        let Ok(data) = serde_json::from_str::<Value>(&snapshot.canonical) else { return; };
-        let body = json!({
-            "schema": 1, "id": id, "uuid": uuid,
-            "managed_version": crate::managed_config::MANAGED_VERSION,
-            "managed_build": crate::managed_config::MANAGED_BUILD,
-            "collected_at": snapshot.collected_at, "hash": snapshot.hash,
-            "inventory": data,
-        }).to_string();
+        // The worker already serialized and hashed the inventory. Reuse its
+        // exact JSON bytes instead of allocating a second full Value tree on
+        // the heartbeat runtime.
+        let body = upload_body(snapshot, id, uuid);
         if body.len() > MAX_PAYLOAD {
             self.upload_after = Some(now + FAILED_INTERVAL);
             log::warn!("CatDesk software inventory payload exceeds size limit");
@@ -373,6 +416,18 @@ mod tests {
         state.request_resend();
         assert!(state.acknowledged.is_some());
         assert_eq!(state.next_due, due);
+    }
+    #[test]
+    fn upload_preserves_canonical_bytes_and_escapes_identity() {
+        let canonical = json!({"items":[{"name":"测试 \"app\""}],"complete":true}).to_string();
+        let snapshot = Snapshot { collected_at: 100, complete: true,
+            hash: digest(canonical.as_bytes()), canonical };
+        let body = upload_body(&snapshot, "id\"\\", "uuid");
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["id"], "id\"\\");
+        assert_eq!(value["hash"], snapshot.hash);
+        assert_eq!(value["inventory"].to_string(), snapshot.canonical);
+        assert!(body.ends_with(&format!(",\"inventory\":{}}}", snapshot.canonical)));
     }
     #[test]
     fn local_read_only_inventory_smoke() {
