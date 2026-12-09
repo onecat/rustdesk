@@ -168,7 +168,7 @@ mod windows {
         Ok(client)
     }
 
-    pub(super) async fn post(url: String, body: String, sync: bool) -> ResultType<Response> {
+    pub(super) async fn post(url: String, body: String, sync: bool, fresh: bool) -> ResultType<Response> {
         if !allowed_url(&url) {
             bail!("Managed API destination not allowed");
         }
@@ -192,7 +192,7 @@ mod windows {
         let mut auth = HeaderValue::from_str(&format!("Bearer {}", token))
             .map_err(|_| hbb_common::anyhow::anyhow!("Invalid API credential format"))?;
         auth.set_sensitive(true);
-        let mut response = client(sync, !switch)?.post(&url)
+        let mut response = client(sync, !switch && !fresh)?.post(&url)
             .header(AUTHORIZATION, auth)
             .header(CONTENT_TYPE, "application/json")
             .body(body)
@@ -250,7 +250,7 @@ mod windows {
 
 pub(crate) async fn post(url: String, body: String) -> ResultType<Response> {
     #[cfg(target_os = "windows")]
-    { windows::post(url, body, false).await }
+    { windows::post(url, body, false, false).await }
     #[cfg(not(target_os = "windows"))]
     {
         let (status, body) = crate::post_request_with_status(url, body, "").await?;
@@ -258,12 +258,22 @@ pub(crate) async fn post(url: String, body: String) -> ResultType<Response> {
     }
 }
 
+// Session notes use a short-lived runtime; reuse the same authentication
+// and rate scope as connection audits without sharing pooled sockets.
+#[cfg(target_os = "windows")]
+pub(crate) async fn note_post(url: String, body: String) -> ResultType<Response> {
+    if !url.ends_with("/api/audit/conn") {
+        hbb_common::bail!("Invalid managed audit note destination");
+    }
+    windows::post(url, body, false, true).await
+}
+
 #[cfg(target_os = "windows")]
 pub(crate) async fn software_post(url: String, body: String) -> ResultType<Response> {
     if !url.ends_with("/api/inventory/software") || body.len() > 1024 * 1024 {
         hbb_common::bail!("Invalid software inventory request");
     }
-    windows::post(url, body, true).await
+    windows::post(url, body, true, false).await
 }
 
 /// Heartbeat/system-information failures must not be parsed as success.
@@ -279,7 +289,7 @@ pub(crate) async fn sync_post(
     }
     #[cfg(target_os = "windows")]
     {
-    let response = windows::post(url, body, true).await?;
+    let response = windows::post(url, body, true, false).await?;
     if (200..300).contains(&response.status) {
         return Ok(response.body);
     }
