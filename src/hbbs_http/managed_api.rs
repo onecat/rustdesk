@@ -24,7 +24,7 @@ fn response_limit(url: &str) -> usize {
 const PATHS: &[&str] = &[
     "/api/heartbeat", "/api/sysinfo", "/api/sysinfo_ver",
     "/api/audit/conn", "/api/audit/file", "/api/audit/alarm",
-    "/api/inventory/software",
+    "/api/inventory/software", "/api/switch-grant",
 ];
 
 fn allowed_url(value: &str) -> bool {
@@ -97,12 +97,15 @@ mod windows {
     static FILE_RATE_COOLDOWN: Cooldown = Mutex::new(None);
     static ALARM_RATE_COOLDOWN: Cooldown = Mutex::new(None);
     static SOFTWARE_RATE_COOLDOWN: Cooldown = Mutex::new(None);
+    static SWITCH_RATE_COOLDOWN: Cooldown = Mutex::new(None);
 
     fn rate_cooldown(url: &str, sync: bool) -> &'static Cooldown {
         // Keep the existing sync-loop scope; a file audit limit must not
         // make a healthy device appear offline or suppress other audit types.
         if url.ends_with("/api/inventory/software") {
             &SOFTWARE_RATE_COOLDOWN
+        } else if url.ends_with("/api/switch-grant") {
+            &SWITCH_RATE_COOLDOWN
         } else if sync {
             &SYNC_RATE_COOLDOWN
         } else if url.ends_with("/api/audit/conn") {
