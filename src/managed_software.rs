@@ -37,6 +37,9 @@ struct Item {
 }
 
 fn unix_now() -> i64 { chrono::Utc::now().timestamp() }
+fn next_scan_delay(observed: bool) -> Duration {
+    if observed { INTERVAL } else { FAILED_INTERVAL }
+}
 fn digest(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 
 fn clean(value: &str, max_chars: usize) -> Option<String> {
@@ -307,7 +310,7 @@ impl SoftwareInventory {
                 }
                 // A usable but partial list (e.g. unavailable user hive) still
                 // follows the daily schedule; only a failed scan retries sooner.
-                self.next_due = now + if observed { INTERVAL } else { FAILED_INTERVAL };
+                self.next_due = now + next_scan_delay(observed);
             }
         }
         // Only the local schedule may initiate a registry scan.
@@ -417,6 +420,39 @@ mod tests {
         assert!(state.acknowledged.is_some());
         assert_eq!(state.next_due, due);
     }
+    #[test]
+    fn daily_schedule_and_failed_retry_are_distinct() {
+        assert_eq!(START_DELAY, Duration::from_secs(60));
+        assert_eq!(next_scan_delay(true), Duration::from_secs(86400));
+        assert_eq!(next_scan_delay(false), Duration::from_secs(3600));
+        let mut state = SoftwareInventory::default();
+        let due = state.next_due;
+        for _ in 0..100 { state.request_resend(); }
+        assert_eq!(state.next_due, due);
+        assert!(state.worker.is_none());
+    }
+
+    #[test]
+    fn duplicate_rows_and_size_limits_are_bounded() {
+        let mut scan = Scan::default();
+        let item = Item {
+            name: "Example".to_owned(), version: None, publisher: None,
+            install_date: None, install_location: None, estimated_size_kib: None,
+            registry_view: "64-bit", scope: "machine", product_code: None,
+        };
+        scan.insert(item.clone());
+        let bytes = scan.bytes;
+        scan.insert(item.clone());
+        assert_eq!(scan.rows.len(), 1);
+        assert_eq!(scan.bytes, bytes);
+        scan.bytes = MAX_LIST_BYTES;
+        let mut other = item;
+        other.name = "Other".to_owned();
+        scan.insert(other);
+        assert!(scan.limited);
+        assert_eq!(scan.rows.len(), 1);
+    }
+
     #[test]
     fn upload_preserves_canonical_bytes_and_escapes_identity() {
         let canonical = json!({"items":[{"name":"测试 \"app\""}],"complete":true}).to_string();
