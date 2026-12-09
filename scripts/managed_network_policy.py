@@ -43,6 +43,26 @@ EDITS = [
     "src/webrtc.rs",
     "        Self::parse_ice_servers(&config::Config::get_option(\n            config::keys::OPTION_ICE_SERVERS,\n        ))",
     "        // Managed builds do not accept a saved custom STUN/TURN list.\n        Vec::new()"
+  ],
+  [
+    "src/websocket.rs",
+    "    let relay_server = Config::get_option(OPTION_RELAY_SERVER);",
+    "    let relay_server = \"rustdesk-relay.catmak.name\".to_owned();"
+  ],
+  [
+    "src/websocket.rs",
+    "        let api_server = Config::get_option(\"api-server\");\n        if api_server.starts_with(\"https\") {\n            \"wss\"\n        } else {\n            \"ws\"\n        }",
+    "        // Managed private domain transport always uses TLS, even if an\n        // old persisted API option would have selected plaintext.\n        \"wss\""
+  ],
+  [
+    "src/websocket.rs",
+    "    let own_servers = [\n        EXE_RENDEZVOUS_SERVER.read().unwrap().clone(),\n        Config::get_option(\"custom-rendezvous-server\"),\n        PROD_RENDEZVOUS_SERVER.read().unwrap().clone(),\n        relay_server.to_owned(),\n    ];",
+    "    let own_servers = [\n        \"rustdesk-server.catmak.name\".to_owned(),\n        \"rustdesk-relay.catmak.name\".to_owned(),\n    ];"
+  ],
+  [
+    "src/websocket.rs",
+    "fn websocket_port(host: &str, relay_server: &str) -> Option<u16> {",
+    "fn websocket_port(host: &str, _relay_server: &str) -> Option<u16> {"
   ]
 ]
 
