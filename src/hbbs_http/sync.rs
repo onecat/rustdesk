@@ -115,16 +115,17 @@ async fn start_hbbs_sync_async() {
                     software.cancel_upload();
                     continue;
                 }
+                #[cfg(target_os = "windows")]
+                {
+                    // Software has its own rate-limit scope; a sync-only 429
+                    // must not cancel it. The shared auth guard still applies.
+                    software.tick(&url, &id, &crate::encode64(hbb_common::get_uuid())).await;
+                }
                 if blocked_until.map(|until| Instant::now() < until).unwrap_or(false) {
-                    #[cfg(target_os = "windows")]
-                    software.cancel_upload();
                     continue;
                 }
                 #[cfg(target_os = "windows")]
-                {
-                    assets.tick();
-                    software.tick(&url, &id, &crate::encode64(hbb_common::get_uuid())).await;
-                }
+                assets.tick();
                 let conns = Connection::alive_conns();
                 if info_uploaded.uploaded && (url != info_uploaded.url || id != info_uploaded.id) {
                     info_uploaded.uploaded = false;
