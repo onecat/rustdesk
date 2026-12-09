@@ -98,6 +98,9 @@ mod windows {
     static ALARM_RATE_COOLDOWN: Cooldown = Mutex::new(None);
     static SOFTWARE_RATE_COOLDOWN: Cooldown = Mutex::new(None);
     static SWITCH_RATE_COOLDOWN: Cooldown = Mutex::new(None);
+    // An optional role-switch endpoint must not suppress core telemetry when
+    // an older backend rejects its authorization.
+    static SWITCH_AUTH_COOLDOWN: Cooldown = Mutex::new(None);
 
     fn rate_cooldown(url: &str, sync: bool) -> &'static Cooldown {
         // Keep the existing sync-loop scope; a file audit limit must not
@@ -117,11 +120,15 @@ mod windows {
         }
     }
 
-    fn client(sync: bool) -> ResultType<Client> {
+    fn client(sync: bool, cache_enabled: bool) -> ResultType<Client> {
         let conf = Config::get_socks();
         let cache = if sync { &SYNC_CLIENT } else { &AUDIT_CLIENT };
-        let mut cache = cache.lock().map_err(|_| hbb_common::anyhow::anyhow!("API client unavailable"))?;
-        if let Some((previous, client)) = cache.as_ref() {
+        // Role-switch registration may run on an IPC runtime; do not share
+        // pooled sockets across runtimes or retain another long-lived pool.
+        let mut cache = if cache_enabled {
+            Some(cache.lock().map_err(|_| hbb_common::anyhow::anyhow!("API client unavailable"))?)
+        } else { None };
+        if let Some(Some((previous, client))) = cache.as_deref() {
             if previous == &conf {
                 return Ok(client.clone());
             }
@@ -132,7 +139,7 @@ mod windows {
             .danger_accept_invalid_certs(false)
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
-            .pool_max_idle_per_host(2)
+            .pool_max_idle_per_host(if cache_enabled { 2 } else { 0 })
             .pool_idle_timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(12));
@@ -155,7 +162,9 @@ mod windows {
             builder = builder.proxy(p);
         }
         let client = builder.build().map_err(|_| hbb_common::anyhow::anyhow!("Cannot initialize strict API client"))?;
-        *cache = Some((conf, client.clone()));
+        if let Some(cache) = cache.as_deref_mut() {
+            *cache = Some((conf, client.clone()));
+        }
         Ok(client)
     }
 
@@ -168,8 +177,10 @@ mod windows {
             return Ok(Response { status: 401, body: String::new(),
                 retry_after: Some(Duration::from_secs(300)) });
         };
+        let switch = url.ends_with("/api/switch-grant");
+        let auth_cooldown = if switch { &SWITCH_AUTH_COOLDOWN } else { &AUTH_COOLDOWN };
         let rate = rate_cooldown(&url, sync);
-        for cooldown in [&AUTH_COOLDOWN, rate] {
+        for cooldown in [auth_cooldown, rate] {
             let mut guard = cooldown.lock().map_err(|_| hbb_common::anyhow::anyhow!("API cooldown state unavailable"))?;
             if let Some((until, status)) = *guard {
                 if let Some(remaining) = until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) {
@@ -181,7 +192,7 @@ mod windows {
         let mut auth = HeaderValue::from_str(&format!("Bearer {}", token))
             .map_err(|_| hbb_common::anyhow::anyhow!("Invalid API credential format"))?;
         auth.set_sensitive(true);
-        let mut response = client(sync)?.post(&url)
+        let mut response = client(sync, !switch)?.post(&url)
             .header(AUTHORIZATION, auth)
             .header(CONTENT_TYPE, "application/json")
             .body(body)
@@ -190,7 +201,7 @@ mod windows {
         let mut after = response.headers().get(RETRY_AFTER)
             .and_then(|v| v.to_str().ok()).and_then(retry_after);
         if let Some(delay) = cooldown_delay(status, after, jitter()) {
-            let cooldown = if status == 429 { rate } else { &AUTH_COOLDOWN };
+            let cooldown = if status == 429 { rate } else { auth_cooldown };
             let now = Instant::now();
             let mut guard = cooldown.lock().map_err(|_| hbb_common::anyhow::anyhow!("API cooldown state unavailable"))?;
             // Concurrent responses cannot shorten an already active cooldown.
