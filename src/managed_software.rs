@@ -171,7 +171,7 @@ struct Snapshot {
     canonical: String,
 }
 
-fn collect() -> Snapshot {
+fn collect() -> Option<Snapshot> {
     let deadline = Instant::now() + SCAN_BUDGET;
     let mut scan = Scan::default();
     let machine = RegKey::predef(HKEY_LOCAL_MACHINE);
@@ -194,6 +194,9 @@ fn collect() -> Snapshot {
         user_complete &= scan_view(&users, &path, KEY_WOW64_64KEY, "user", "shared", &mut scan, deadline);
     }
     let complete = machine64 && machine32 && user_complete && !scan.limited;
+    // A failed read of both machine views without usable observations is not
+    // evidence of an empty machine. Keep the last snapshot and retry later.
+    if !machine64 && !machine32 && scan.rows.is_empty() { return None; }
     let canonical = json!({
         "items": scan.rows,
         "coverage": {
@@ -206,7 +209,7 @@ fn collect() -> Snapshot {
         },
         "complete": complete,
     }).to_string();
-    Snapshot { collected_at: unix_now(), complete, hash: digest(canonical.as_bytes()), canonical }
+    Some(Snapshot { collected_at: unix_now(), complete, hash: digest(canonical.as_bytes()), canonical })
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -214,7 +217,7 @@ struct UploadKey { url: String, id: String, uuid: String, hash: String }
 
 pub(crate) struct SoftwareInventory {
     next_due: Instant,
-    worker: Option<JoinHandle<Snapshot>>,
+    worker: Option<JoinHandle<Option<Snapshot>>>,
     snapshot: Option<Snapshot>,
     last_attempt_at: Option<i64>,
     last_success_at: Option<i64>,
@@ -248,15 +251,18 @@ impl SoftwareInventory {
         let now = Instant::now();
         if self.worker.as_ref().map_or(false, |w| w.is_finished()) {
             if let Some(worker) = self.worker.take() {
-                let result = worker.join().ok();
+                let result = worker.join().ok().flatten();
                 self.last_attempt_at = Some(result.as_ref().map_or_else(unix_now, |s| s.collected_at));
                 let complete = result.as_ref().map_or(false, |s| s.complete);
                 self.attempt_status = if complete { "complete" } else if result.is_some() { "partial" } else { "failed" };
+                let observed = result.is_some();
                 if let Some(result) = result {
                     if complete { self.last_success_at = Some(result.collected_at); }
                     self.snapshot = Some(result);
                 }
-                self.next_due = now + if complete { INTERVAL } else { FAILED_INTERVAL };
+                // A usable but partial list (e.g. unavailable user hive) still
+                // follows the daily schedule; only a failed scan retries sooner.
+                self.next_due = now + if observed { INTERVAL } else { FAILED_INTERVAL };
             }
         }
         // Only the local schedule may initiate a registry scan.
@@ -284,7 +290,7 @@ impl SoftwareInventory {
                     }
                     Ok(Ok(response)) => {
                         // Unsupported endpoint or permanent rejection: avoid hammering legacy backends.
-                        let minimum = if matches!(response.status, 400 | 404 | 405 | 413 | 422) {
+                        let minimum = if matches!(response.status, 400 | 404 | 405 | 413 | 422) || (200..300).contains(&response.status) {
                             FAILED_INTERVAL
                         } else { UPLOAD_RETRY };
                         self.upload_after = Some(Instant::now() + response.retry_after.unwrap_or(minimum).max(minimum));
@@ -370,7 +376,7 @@ mod tests {
     }
     #[test]
     fn local_read_only_inventory_smoke() {
-        let snapshot = collect();
+        let snapshot = collect().expect("local uninstall registry unavailable");
         assert_eq!(snapshot.hash, digest(snapshot.canonical.as_bytes()));
         assert!(snapshot.canonical.len() <= MAX_PAYLOAD);
         let data: Value = serde_json::from_str(&snapshot.canonical).unwrap();
