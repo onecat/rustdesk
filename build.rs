@@ -92,17 +92,23 @@ fn install_android_deps() {
 
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        // The pinned submodule stays upstream; fail closed if the managed
-        // policy was not applied before compiling the Windows client.
-        for (path, marker) in [
-            ("libs/hbb_common/src/config.rs", "CATDESK_NETWORK_POLICY: no upstream"),
-            ("libs/hbb_common/src/webrtc.rs", "CATDESK_NETWORK_POLICY: no external STUN"),
-            ("libs/hbb_common/src/socket_client.rs", "CATDESK_NETWORK_POLICY: fail closed"),
+        // Verify every exact replacement, not merely one marker per file.
+        // Python is already required to prepare the managed submodule.
+        for path in [
+            "scripts/managed_network_policy.py",
+            "libs/hbb_common/src/config.rs",
+            "libs/hbb_common/src/webrtc.rs",
+            "libs/hbb_common/src/socket_client.rs",
+            "libs/hbb_common/src/websocket.rs",
         ] {
             println!("cargo:rerun-if-changed={path}");
-            assert!(std::fs::read_to_string(path).map_or(false, |s| s.contains(marker)),
-                "Run python scripts/managed_network_policy.py before building CatDesk");
         }
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let status = std::process::Command::new(python)
+            .args(["scripts/managed_network_policy.py", "--check"])
+            .status()
+            .expect("Python is required for CatDesk network policy verification");
+        assert!(status.success(), "Run python scripts/managed_network_policy.py before building CatDesk");
     }
     hbb_common::gen_version();
     install_android_deps();
