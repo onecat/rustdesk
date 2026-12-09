@@ -6,11 +6,11 @@
 - 首次：同步循环启动约 60 秒后（认证冷却、停用服务等可能延后），后续正常或部分成功采集完成后 24 小时。
 - 无可用结果、线程启动失败或异常退出：1 小时后重试；保留旧快照及原采集时间。
 - **后台不允许触发提前重新采集**。删除原提议的 10 分钟主动采集间隔。后台只能请求重发缓存，成功重发/上传之间至少 24 小时；未确认或内容/设备身份变化的上报仍按独立规则处理。
-- 只读 HKLM 64/32 位 Uninstall 视图及 HKU 已加载普通用户的 Uninstall 共享视图。SYSTEM 不把自身 HKCU 当作登录用户。未加载配置文件、Store/MSIX、便携软件、没有注册表记录的软件不在覆盖范围。用户 SID 不上报；用户安装路径可能含用户名，后台应限制访问和日志。
+- 只读 HKLM 64/32 位 Uninstall 视图及 HKU 已加载普通用户的 Uninstall 共享视图。SYSTEM 不把自身 HKCU 当作登录用户。未加载配置文件、Store/MSIX、便携软件、没有注册表记录的软件不在覆盖范围。用户 SID 不上报；用户安装路径可能含用户名，后台应限制访问和日志。以枚举子键/查询值的最小只读权限打开注册表；已加载用户 hive 消失或不可访问时标记该范围不完整，不把缺失当作空清单。异常或超限值不读取额外内容。
 - 不运行 PowerShell/CMD/WMIC、Win32_Product，不加载离线注册表、不模拟用户、不扫描磁盘、不读取许可证/产品密钥、不执行卸载命令。
 - 每条记录：name（必有）、version、publisher、install_date（YYYY-MM-DD，登记的安装/维护日期）、install_location（原注册表值，不展开环境变量）、estimated_size_kib（登记值）、registry_view（64-bit/32-bit/shared）、scope（machine/user）、product_code（WindowsInstaller=1 且子键为有效非零 GUID 时；并非许可证密钥）。缺失可选字段 null。完全相同的记录去重，按结构稳定排序；不同视图、范围或版本的记录不盲目合并。
 - 最多 2048 条、8192 软件子键、64 个加载用户 hive；单注册表值读取最多 4096 字节，字符串另有限长；扫描软预算 30 秒（系统调用不能强制取消）；请求 JSON 不超过 1 MiB。超限/部分失败明确标记不完整，不视为卸载。
-- 单采集 worker，最多一个在途软件上传；复用现有异步运行时，无新增常驻轮询或数据库。采集快照仅保存在内存，重启重新采集。
+- 单采集 worker，最多一个在途软件上传；复用现有异步运行时，无新增常驻轮询或数据库。停用服务、API 地址为空或设备身份/目的地址变更时取消不再有效的在途软件请求，保留句柄直至结束；不能撤回服务端已接受的数据。同步接口独立限流不取消软件任务，认证冷却仍共享。采集快照仅保存在内存，重启重新采集。
 
 ## 2. 独立接口
 POST /api/inventory/software
@@ -61,12 +61,12 @@ hash = 客户端稳定序列化 inventory 对象的 SHA-256；不包含采集时
 ## 3. 硬件与软件时效性
 原 heartbeat 频率 15s/3s 不变，增加小型状态对象 asset_inventory_status 和 software_inventory_status，不含完整清单。
 asset_inventory_status 包含 hardware 和 dynamic；sysinfo 的 asset_inventory 增加 hardware_status/dynamic_status 对应各自快照。原 schema=1、hardware/dynamic 保留。
-各组状态：collected_at（最新快照完成时 Unix 秒/null）、last_attempt_at（最近完成尝试时间/null）、last_success_at（最近完整采集时间/null）、complete（最新快照完整性 bool/null）、status（not_collected/complete/partial/failed）、collecting（bool）。software_inventory_status 另有 hash（string/null）。
-采集时间变化不触发全量上报；服务端即使收到相同清单 hash，也可从心跳更新观察时间。采集失败不能改写旧快照的 collected_at。心跳状态仅用于时效性和健康状态，不得视为已收到对应清单；服务器可根据 hash 检测未确认的软件快照。后端分开保存实际采集时间、接收时间、完整性和最后已知数据。部分结果及用户 hive 加载变化不构成卸载证据；仅在相同可验证覆盖范围完整时比较机器级记录，用户记录不得仅凭缺失自动标为卸载。客户端时间可能不准确，不能用于认证。
+各组状态：collected_at（最新快照完成时 Unix 秒/null）、last_attempt_at（最近完成尝试时间/null）、last_success_at（最近完整采集时间/null）、complete（最新快照完整性 bool/null）、status（not_collected/complete/partial/failed）、collecting（bool）。所有分组状态均有 hash（string/null）：硬件、动态组分别为该组内容 JSON 的 SHA-256，软件组为 inventory 对象 SHA-256。Hash 不包含采集时间；仅在内容变化时重新计算硬件/动态 Hash。
+采集时间变化不触发全量上报；服务端即使收到相同清单 hash，也可从心跳更新观察时间。采集失败不能改写旧快照的 collected_at。心跳状态仅用于时效性和健康状态，不得视为已收到对应清单。后台仅当持有同设备、同分组且 Hash 匹配的完整上报内容时，才更新对应已存内容的采集时间；不匹配时记录客户端观察到的新 Hash，等待完整上报，不得把旧内容标记为新鲜。后端分开保存实际采集时间、接收时间、完整性和最后已知数据。部分结果及用户 hive 加载变化不构成卸载证据；仅在相同可验证覆盖范围完整时比较机器级记录，用户记录不得仅凭缺失自动标为卸载。客户端时间可能不准确，不能用于认证。
 
 ## 4. 首页修复
-UI-01：窗口实际 show/focus/restore/resume 后合并刷新，保留上次数据显示；10 秒周期不变，隐藏时跳过；无额外周期采集线程。
-UI-02：仅实际请求刷新磁盘且数据有效时更新 60 秒缓存时间，普通缓存读取不推迟刷新。
+UI-01：窗口实际 show/focus/restore/resume 后合并刷新，保留上次数据显示；10 秒周期不变，隐藏时跳过；无额外周期采集线程。各组独立防并发，避免慢速运行状态查询阻塞系统/IP 刷新；过期的可见性回调不重复启动定时器。
+UI-02：以单调时钟计算 60 秒间隔，Windows 原生接口只查询固定本地系统盘；仅实际成功刷新且 disk_refreshed=true 时更新有效时间，失败保留缓存并限制重试间隔 60 秒。disk_refreshed 为本地 Flutter FFI 字段，不是 HTTP API 字段。普通缓存读取不推迟刷新。
 以上不改变后台遥测和资产调度。
 
 ## 5. 验收
