@@ -15,7 +15,7 @@
 | NET-07 | Windows 构建时自动 DNS 别名转换 ipv4_to_ipv6 直接返回原地址；query_nip_io 明确失败，不向 nip.io 解析。 | IPv6-only 网络连接/私有中继回归；不保证纯IPv6访问IPv4字面量 |
 | NET-08 | 禁用 Telegram bot 读取/配置/发送、OIDC入口、通用账号/地址簿 HTTP、服务端录像上传；本地 TOTP、本地录像、可信设备保留。 | 旧配置及隐藏入口均无外部请求 |
 | NET-09 | 隐藏 Windows 官方帮助更新卡、powered 链接、官网/隐私链接、Telegram UI；移除根模块官方 API 回退与公共 STUN 实现。非Windows兼容、许可证、注释、测试和构建网址保留，不追求二进制字符串清零。 | Windows UI 和官方更新路径回归 |
-| NET-10 | 本文固定目的地址与条件清单；构建脚本精确替换锁定依赖7处，--check 幂等校验，Windows build.rs 未应用策略拒绝构建；CI 新增两组网络测试和变更 Flutter 文件 analyze。 | CI 七组共34项专项测试函数，实机抓包验收 |
+| NET-10 | 本文固定目的地址与条件清单；构建脚本精确替换锁定依赖11处，--check 幂等校验，Windows build.rs 未应用策略拒绝构建；CI 新增两组网络测试和变更 Flutter 文件 analyze。 | CI 八组共35项专项测试函数，实机抓包验收 |
 
 ## 2. 固定网络目的地
 
@@ -32,7 +32,7 @@
 
 自动更新 URL: https://github.com/onecat/rustdesk/releases/download/managed-update/stable.json （附 managed_check 参数）；备用为 https://gh.catmak.name/ 加原始 URL；正常周期6小时、首次120–600秒、失败30分钟不变。合法GitHub CDN实际重定向须实机核验；后续 GitHub 域名变化需维护白名单。更新的系统/环境代理行为保持原设计。
 
-条件访问：配置的HTTP/SOCKS/系统代理及系统DNS；私有 ID/Relay 可选 WSS /ws/id、/ws/relay（默认443，原自定义端口保留）；局域网UDP21119广播及回应、TCP21118直连监听、127.0.0.1诊断；P2P 协商得到的设备 IP/端口；用户明确提供的IP或域名:端口及端口转发/RDP目的地。此为应用网络策略，不是阻断所有任意IP的系统防火墙。可选本地 IPv6 route probe 仍以 2001:4860:4860::8888:53 调用 UDP connect 选路，不发送DNS查询或UDP负载；默认不启用。OS、驱动、DNS、证书验证、用户主动浏览器行为及未审计第三方二进制间接流量需抓包区分。
+条件访问：配置的HTTP/SOCKS/系统代理及系统DNS；私有 ID/Relay 可选 WSS /ws/id、/ws/relay（默认443，原自定义端口保留，旧 API 配置不可将其降级为明文 ws）；局域网UDP21119广播及回应、TCP21118直连监听、127.0.0.1诊断；P2P 协商得到的设备 IP/端口；用户明确提供的IP或域名:端口及端口转发/RDP目的地。此为应用网络策略，不是阻断所有任意IP的系统防火墙。可选本地 IPv6 route probe 仍以 2001:4860:4860::8888:53 调用 UDP connect 选路，不发送DNS查询或UDP负载；默认不启用。OS、驱动、DNS、证书验证、用户主动浏览器行为及未审计第三方二进制间接流量需抓包区分。
 
 严格API：heartbeat、sysinfo、sysinfo_ver（保留但普通私有服务器不调用）、audit/conn、audit/file、audit/alarm、inventory/software、switch-grant。全部固定 HTTPS443、Bearer Token、禁止跳转及匿名/明文/通用TCP代理回退。角色切换接口需后端兼容2xx JSON（accepted、可选server_time），缺失时普通心跳和软件/硬件不受该接口独立401/403/429影响。服务端部署、账号CLI、旧录像上传等通用API不再可用。原心跳15s/3s、遥测60s、资产24h/10min、软件24h保持。无新增常驻线程或依赖。
 
@@ -42,8 +42,20 @@ rs-ny.rustdesk.com、admin.rustdesk.com、api.rustdesk.com/version/latest、stun
 
 ## 4. 构建与验证
 
-锁定 hbb_common fae47e024dd83cef6aaecde0aa7d11731df11649，不修改上游仓库或依赖版本。scripts/managed_network_policy.py 在当前工作区精确应用7处替换，重复运行不重复修改，源文本不符则失败。Managed Windows CI checkout 后执行脚本及 --check；build.py Windows 路径自动应用；手动 cargo build/test 前先执行 python scripts/managed_network_policy.py。build.rs 检测未应用标记时拒绝 Windows 构建；最终以 --check 完整文本检查及编译测试为准。工作区子模块会显示修改，禁止误提交/更新上游。不要复用未打补丁的 --skip-cargo 制品。
+锁定 hbb_common fae47e024dd83cef6aaecde0aa7d11731df11649，不修改上游仓库或依赖版本。scripts/managed_network_policy.py 在当前工作区精确应用11处替换，重复运行不重复修改，源文本不符则失败。Managed Windows CI checkout 后执行脚本及 --check；build.py Windows 路径自动应用；手动 cargo build/test 前先执行 python scripts/managed_network_policy.py。build.rs 在 Windows 目标构建时调用 Python --check 完整校验所有11处替换，不再仅检查标记；build.py 的 Windows --skip-cargo 被拒绝，以避免打包未应用策略的旧二进制。工作区子模块会显示修改，禁止误提交/更新上游。不要复用未打补丁的 --skip-cargo 制品。
 
-修复后静态读回确认了7处锁定原始文本及替换块的唯一性/幂等性；新增 cross-server/relay、固定 ID 与空 STUN 默认、重定向测试，CI 7组共34个专项测试函数配置，不等于已执行通过。保留原30项测试及发布门禁。此报告触发新的 Windows 测试构建。
+修复后静态读回确认了11处锁定原始文本及替换块的唯一性/幂等性；新增 cross-server/relay、固定 ID 与空 STUN 默认、重定向测试，CI 8组共35个专项测试函数配置，不等于已执行通过。保留原30项测试及发布门禁。此报告触发新的 Windows 测试构建。
 
 必要实机验收：安装/便携、启动空闲及完整软件资产首次上报、正常私有远程直连和强制中继、局域网发现/直连、文件/终端、可选WebSocket、旧客户端WebRTC offer、IPv6-only、升级自旧客户端且携带旧账号/代理/TOTP配置、自动和手动更新及备用下载、非法重定向拒绝、角色切换后端联调。用 DNS 与连接抓包确认上述禁止目标无自动访问；分别记录操作系统与 CatDesk 进程网络活动。当前未完成新 Windows CI、生产服务端联调或实际抓包；不声称所有间接依赖/二进制地址已穷尽，不判定整体验收通过。Stable保持R10。
+
+
+## 5. 专项 Review 后修订
+
+- 固定 ID 查询列表覆盖旧 IPC 的设备改名路径；固定服务器使用现有同一公钥，不接受文件名或旧 IPC 公钥覆盖。控制端只读取一次 other_server 快照，在提交 Relay 协商请求前就检查目标；被控端直接执行固定 Relay 校验（大小写一致性），拒绝其他地址。
+- 无 STUN 时 IPv6 路由刷新前清理旧地址，失败不再发布过时地址。旧客户端仅提供 WebRTC offer 时尝试正常私有 Relay 回退，不创建 ICE 任务；该兼容场景仍需实测。
+- 私有域名的 WebSocket 强制 WSS；使用固定 ID/Relay 主机决定自定义端口和路径，不受旧持久化 API 或服务器配置影响。
+- Managed manifest 初始请求限制本仓库路径，安装包每次初始请求也验证 HTTPS/域名/端口；逐跳重定向约束不变。
+- 既有会话备注使用 /api/audit/conn，原账号可用性判断及本地备注保存不变；改走严格 Token 请求，短生命周期 runtime 不共享连接池，空 URL 不创建线程。
+- 构建完整校验11处补丁及禁止 Windows --skip-cargo；复核锁定依赖4个文件的原文匹配与替换幂等性。CI 增加被控端 Relay 验证测试到专项门禁（8组35项）。
+
+详见 [网络收敛专项 Review](managed-1.5.3-R12-network-review.md)。修正版尚未通过 Windows 编译、实机兼容与网络抓包，不判定整体 Review 通过。
