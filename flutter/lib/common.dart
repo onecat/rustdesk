@@ -730,6 +730,9 @@ closeConnection({String? id}) {
   }
 }
 
+// Notification after the main window has actually been shown/focused.
+final managedMainWindowShown = ValueNotifier<int>(0);
+
 Future<void> windowOnTop(int? id) async {
   if (!isDesktop) {
     return;
@@ -742,6 +745,7 @@ Future<void> windowOnTop(int? id) async {
     }
     await windowManager.show();
     await windowManager.focus();
+    if (isWindows) managedMainWindowShown.value++;
     await rustDeskWinManager.registerActiveWindow(kWindowMainId);
   } else {
     WindowController.fromWindowId(id)
