@@ -366,6 +366,10 @@ impl OidcSession {
         uuid: String,
         remember_me: bool,
     ) {
+        if crate::managed_config::server_settings_locked() {
+            OIDC_SESSION.write().unwrap().set_state("", "Account login is disabled".to_owned());
+            return;
+        }
         let auth_attempt = OIDC_SESSION.write().unwrap().start_auth_attempt();
         Self::wait_stop_querying();
         {
