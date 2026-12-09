@@ -21,10 +21,12 @@ lazy_static::lazy_static! {
 }
 
 pub fn is_enable() -> bool {
+    if crate::managed_config::server_settings_locked() { return false; }
     ENABLE.lock().unwrap().clone()
 }
 
 pub fn run(rx: Receiver<RecordState>) {
+    if crate::managed_config::server_settings_locked() { return; }
     std::thread::spawn(move || {
         let api_server = crate::get_api_server(
             Config::get_option("api-server"),
