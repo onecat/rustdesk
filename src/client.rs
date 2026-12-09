@@ -438,9 +438,8 @@ impl Client {
         }
         // A managed ID is always resolved by our own rendezvous server.
         // Reject cross-server IDs before the first socket/DNS operation.
-        crate::managed_config::check_managed_peer(
-            peer, interface.get_lch().read().unwrap().other_server.is_some()
-        )?;
+        let other_server = interface.get_lch().read().unwrap().other_server.clone();
+        crate::managed_config::check_managed_peer(peer, other_server.is_some())?;
         // to-do: remember the port for each peer, so that we can retry easier
         if hbb_common::is_ip_str(peer) {
             return Ok((
@@ -471,7 +470,8 @@ impl Client {
             ));
         }
 
-        let other_server = interface.get_lch().read().unwrap().other_server.clone();
+        // Reuse the exact checked snapshot, rather than reading a mutable
+        // session configuration again after the policy check.
         let (peer, other_server, key, token) = if let Some((a, b, c)) = other_server.as_ref() {
             (a.as_ref(), b.as_ref(), c.as_ref(), "")
         } else {
@@ -1802,6 +1802,7 @@ impl Client {
         conn_type: ConnType,
         switch_code: &str,
     ) -> ResultType<Stream> {
+        crate::managed_config::check_managed_relay(&check_port(&relay_server, RELAY_PORT))?;
         let mut succeed = false;
         let mut uuid = "".to_owned();
         let mut ipv4 = true;
