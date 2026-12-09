@@ -4,6 +4,8 @@ mod keyboard;
 mod managed_config;
 #[cfg(target_os = "windows")]
 mod managed_assets;
+#[cfg(target_os = "windows")]
+mod managed_software;
 /// cbindgen:ignore
 pub mod platform;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
