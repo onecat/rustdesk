@@ -1169,7 +1169,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
       return Column(
         children: [
           tfa,
-          bot,
+          if (!isWindows) bot,
           trust,
           if (mainGetBoolOptionSync(kOptionEnableTrustedDevices))
             trustedDeviceExpiration(
@@ -2614,7 +2614,7 @@ class _AboutState extends State<_About> {
               SelectionArea(
                   child: Text('${translate('ID')}: $myId')
                       .marginSymmetric(vertical: 4.0)),
-              InkWell(
+              if (!isWindows) InkWell(
                   onTap: () {
                     launchUrlString('https://rustdesk.com/privacy.html');
                   },
@@ -2622,7 +2622,7 @@ class _AboutState extends State<_About> {
                     translate('Privacy Statement'),
                     style: linkStyle,
                   ).marginSymmetric(vertical: 4.0)),
-              InkWell(
+              if (!isWindows) InkWell(
                   onTap: () {
                     launchUrlString('https://rustdesk.com');
                   },
