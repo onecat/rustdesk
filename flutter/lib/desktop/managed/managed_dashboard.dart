@@ -89,14 +89,18 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     if (_runtimeRefreshBusy || !mounted) return;
     _runtimeRefreshBusy = true;
     try {
-      if (!await _shouldRefresh() || !mounted) return;
+      if (!mounted) return;
       final service = await bind.mainGetCommon(key: 'managed-service-running');
       final lan = await bind.mainGetOption(key: 'enable-lan-discovery');
       if (!mounted) return;
-      setState(() {
-        _serviceRunning = service == 'true' ? true : service == 'false' ? false : null;
-        _lanDiscoveryEnabled = lan == 'Y' ? true : lan == 'N' ? false : null;
-      });
+      final running = service == 'true' ? true : service == 'false' ? false : null;
+      final discovery = lan == 'Y' ? true : lan == 'N' ? false : null;
+      if (_serviceRunning != running || _lanDiscoveryEnabled != discovery) {
+        setState(() {
+          _serviceRunning = running;
+          _lanDiscoveryEnabled = discovery;
+        });
+      }
       await _updates.load();
     } catch (e) {
       debugPrint('Failed to refresh CatDesk runtime state: $e');
@@ -174,12 +178,14 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
         });
         return;
       }
-      await _refreshDashboard();
+      await _refreshDashboard(visibilityChecked: true);
     });
   }
 
-  Future<void> _refreshDashboard() async {
-    if (!mounted || !await _shouldRefresh() || !mounted) return;
+  Future<void> _refreshDashboard({bool visibilityChecked = false}) async {
+    if (!mounted) return;
+    if (!visibilityChecked && !await _shouldRefresh()) return;
+    if (!mounted) return;
     // Independent busy guards: a slow runtime/IPC query must not prevent
     // the next system or IP refresh. No new periodic timers.
     await Future.wait([_refreshIp(), _refreshSystemInfo(), _refreshRuntime()]);
@@ -257,7 +263,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     if (!mounted || _ipRefreshBusy) return;
     _ipRefreshBusy = true;
     try {
-      if (!await _shouldRefresh() || !mounted) return;
+      if (!mounted) return;
       final interfaces = await NetworkInterface.list(
         type: InternetAddressType.IPv4,
         includeLoopback: false,
@@ -294,7 +300,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     if (!mounted || _systemRefreshBusy) return;
     _systemRefreshBusy = true;
     try {
-      if (!await _shouldRefresh() || !mounted) return;
+      if (!mounted) return;
       final now = _refreshClock.elapsed;
       final refreshDisk =
           (_lastDiskRefresh == null ||
