@@ -345,11 +345,21 @@ impl SoftwareInventory {
         }
     }
 
-    pub(crate) async fn tick(&mut self, url: &str, id: &str, uuid: &str) {
+    // Reuse the UUID from existing heartbeat/sysinfo requests; do not
+    // fetch and encode it on every 3-second idle software poll.
+    pub(crate) fn observe_uuid(&mut self, uuid: &str) {
+        if self.acknowledged.as_ref().map_or(false, |key| key.uuid != uuid) {
+            self.acknowledged = None;
+        }
+        if self.uploading.as_ref().map_or(false, |(key, _)| key.uuid != uuid) {
+            self.cancel_upload();
+        }
+    }
+
+    pub(crate) async fn tick(&mut self, url: &str, id: &str) {
         let now = Instant::now();
-        let endpoint = url.strip_suffix("/api/heartbeat").map(|base| format!("{base}/api/inventory/software"));
         if self.uploading.as_ref().map_or(false, |(key, _)|
-            endpoint.as_ref() != Some(&key.url) || key.id != id || key.uuid != uuid) {
+            key.url != url || key.id != id) {
             self.cancel_upload();
         }
         if self.worker.as_ref().map_or(false, |w| w.is_finished()) {
@@ -413,20 +423,26 @@ impl SoftwareInventory {
             return;
         }
         let Some(snapshot) = self.snapshot.as_ref() else { return; };
-        let Some(endpoint) = endpoint else { return; };
-        let key = UploadKey { url: endpoint, id: id.to_owned(),
-            uuid: uuid.to_owned(), hash: snapshot.hash.clone() };
-        if self.acknowledged.as_ref() == Some(&key) { return; }
+        // The key stores the heartbeat URL. Compare borrowed strings on
+        // the common acknowledged path; allocate only for a real upload.
+        if self.acknowledged.as_ref().map_or(false, |key|
+            key.url == url && key.id == id && key.hash == snapshot.hash) {
+            return;
+        }
+        let Some(base) = url.strip_suffix("/api/heartbeat") else { return; };
+        let uuid = crate::encode64(hbb_common::get_uuid());
+        let key = UploadKey { url: url.to_owned(), id: id.to_owned(),
+            uuid, hash: snapshot.hash.clone() };
         // The worker already serialized and hashed the inventory. Reuse its
         // exact JSON bytes instead of allocating a second full Value tree on
         // the heartbeat runtime.
-        let body = upload_body(snapshot, id, uuid);
+        let body = upload_body(snapshot, id, &key.uuid);
         if body.len() > MAX_PAYLOAD {
             self.upload_after = Some(now + FAILED_INTERVAL);
             log::warn!("CatDesk software inventory payload exceeds size limit");
             return;
         }
-        let endpoint = key.url.clone();
+        let endpoint = format!("{base}/api/inventory/software");
         self.uploading = Some((key, tokio::spawn(async move { managed_api::software_post(endpoint, body).await })));
     }
 
@@ -493,6 +509,18 @@ mod tests {
         assert!(state.acknowledged.is_some());
         assert_eq!(state.next_due, due);
     }
+    #[test]
+    fn uuid_observation_invalidates_ack_without_rescheduling_scan() {
+        let mut state = SoftwareInventory::default();
+        let due = state.next_due;
+        state.acknowledged = Some(UploadKey { url: "x".into(), id: "1".into(), uuid: "old".into(), hash: "h".into() });
+        state.observe_uuid("old");
+        assert!(state.acknowledged.is_some());
+        state.observe_uuid("new");
+        assert!(state.acknowledged.is_none());
+        assert_eq!(state.next_due, due);
+    }
+
     #[test]
     fn daily_schedule_and_failed_retry_are_distinct() {
         assert_eq!(START_DELAY, Duration::from_secs(60));
