@@ -467,6 +467,12 @@ mod managed_network_tests {
     }
     #[test]
     fn managed_api_and_rendezvous_do_not_accept_overrides() {
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(hbb_common::config::Config::get_rendezvous_server(), "rustdesk-server.catmak.name:21116");
+            assert_eq!(hbb_common::config::Config::get_rendezvous_servers(), vec!["rustdesk-server.catmak.name".to_owned()]);
+            assert!(hbb_common::webrtc::WebRTCStream::default_stun_servers().is_empty());
+        }
         assert_eq!(crate::common::get_custom_rendezvous_server("other.example".into()), "rustdesk-server.catmak.name");
         assert_eq!(crate::common::get_api_server("https://other.example".into(), "other.example".into()),
             if hbb_common::config::Config::no_register_device() { "" } else { "https://rustdesk-api.catmak.name" });
