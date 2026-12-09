@@ -427,6 +427,34 @@ pub(crate) fn server_settings_locked() -> bool {
     true
 }
 
+/// A server-supplied relay must not introduce an arbitrary network destination.
+pub(crate) fn check_managed_relay(endpoint: &str) -> hbb_common::ResultType<()> {
+    if server_settings_locked() && !endpoint.eq_ignore_ascii_case("rustdesk-relay.catmak.name:21117") {
+        hbb_common::bail!("Relay destination is not permitted by CatDesk policy");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod managed_network_tests {
+    #[test]
+    fn only_private_relay_is_permitted() {
+        assert!(super::check_managed_relay("rustdesk-relay.catmak.name:21117").is_ok());
+        for endpoint in ["rs-ny.rustdesk.com:21117", "rustdesk-relay.catmak.name:443",
+            "rustdesk-relay.catmak.name.evil.test:21117", "127.0.0.1:21117",
+            "wss://rustdesk-relay.catmak.name/ws/relay"] {
+            assert!(super::check_managed_relay(endpoint).is_err());
+        }
+    }
+    #[test]
+    fn managed_api_and_rendezvous_do_not_accept_overrides() {
+        assert_eq!(crate::common::get_custom_rendezvous_server("other.example".into()), "rustdesk-server.catmak.name");
+        assert_eq!(crate::common::get_api_server("https://other.example".into(), "other.example".into()),
+            if hbb_common::config::Config::no_register_device() { "" } else { "https://rustdesk-api.catmak.name" });
+        assert!(!crate::common::get_webrtc_enabled());
+    }
+}
+
 /// Version checks against the public RustDesk update service are disabled.
 pub(crate) fn version_check_disabled() -> bool {
     true
