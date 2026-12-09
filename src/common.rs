@@ -791,6 +791,10 @@ async fn test_nat_type_() -> ResultType<bool> {
 }
 
 pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>, bool) {
+    if crate::managed_config::server_settings_locked() {
+        // Do not inherit an older service process's server list over IPC.
+        return ("rustdesk-server.catmak.name:21116".to_owned(), Vec::new(), true);
+    }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let (mut a, mut b) = get_rendezvous_server_(ms_timeout);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
