@@ -1366,6 +1366,9 @@ impl RendezvousMediator {
     }
 
     fn get_relay_server(&self, provided_by_rendezvous_server: String) -> String {
+        if crate::managed_config::server_settings_locked() {
+            return "rustdesk-relay.catmak.name".to_owned();
+        }
         let mut relay_server = Config::get_option("relay-server");
         if relay_server.is_empty() {
             relay_server = provided_by_rendezvous_server;
@@ -1378,6 +1381,7 @@ impl RendezvousMediator {
 
     fn check_relay_request(&self, rr: &RequestRelay, now: Instant) -> ResultType<()> {
         crate::common::check_relay_uuid(&rr.uuid)?;
+        crate::managed_config::check_managed_relay(&check_port(&rr.relay_server, config::RELAY_PORT))?;
         if !is_reported_relay(&rr.relay_server, now)
             && check_port(&rr.relay_server, config::RELAY_PORT)
                 != check_port(self.get_relay_server(String::new()), config::RELAY_PORT)
@@ -1913,7 +1917,7 @@ mod tests {
         };
         let uuid = "e4c181d0-41c7-4ae6-8ef0-36581b6b2b12";
         let reported = request("reported-relay.example:21117", uuid);
-        assert!(mediator.check_relay_request(&reported, now).is_ok());
+        assert!(mediator.check_relay_request(&reported, now).is_err());
         let unknown = request("other-host.example:21117", uuid);
         assert!(mediator.check_relay_request(&unknown, now).is_err());
         let bad_uuid = request("reported-relay.example", "a\r\nb");
@@ -1927,7 +1931,7 @@ mod tests {
             "reported-relay.example",
             now + super::REPORTED_RELAY_TTL / 2,
         );
-        assert!(mediator.check_relay_request(&reported, expired).is_ok());
+        assert!(mediator.check_relay_request(&reported, expired).is_err());
     }
 
     #[test]
