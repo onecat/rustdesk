@@ -135,6 +135,17 @@ fn decode_string(bytes: &[u8], max_chars: usize, complete: &mut bool) -> Option<
     Some(result)
 }
 
+// Count the encoded bytes without allocating a temporary Vec for each row.
+#[derive(Default)]
+struct JsonSize(usize);
+impl io::Write for JsonSize {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.saturating_add(bytes.len());
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+}
+
 #[derive(Default)]
 struct Scan {
     rows: BTreeSet<Item>,
@@ -145,7 +156,9 @@ struct Scan {
 impl Scan {
     fn insert(&mut self, item: Item) {
         if self.rows.contains(&item) { return; }
-        let size = serde_json::to_vec(&item).map(|v| v.len() + 1).unwrap_or(MAX_PAYLOAD);
+        let mut count = JsonSize::default();
+        let size = serde_json::to_writer(&mut count, &item)
+            .map(|_| count.0.saturating_add(1)).unwrap_or(MAX_PAYLOAD);
         if self.rows.len() >= MAX_ITEMS || self.bytes.saturating_add(size) > MAX_LIST_BYTES {
             self.limited = true;
             return;
@@ -203,7 +216,24 @@ struct Snapshot {
     collected_at: i64,
     complete: bool,
     hash: String,
-    canonical: String,
+    canonical: Box<str>,
+}
+
+#[derive(Serialize)]
+struct Coverage {
+    all_user_profiles: bool,
+    limited: bool,
+    loaded_user_hives: usize,
+    loaded_users_complete: bool,
+    machine_32: bool,
+    machine_64: bool,
+}
+
+#[derive(Serialize)]
+struct Inventory<'a> {
+    complete: bool,
+    coverage: Coverage,
+    items: &'a BTreeSet<Item>,
 }
 
 fn collect() -> Option<Snapshot> {
@@ -238,18 +268,19 @@ fn collect() -> Option<Snapshot> {
     // A failed read of both machine views without usable observations is not
     // evidence of an empty machine. Keep the last snapshot and retry later.
     if !machine64 && !machine32 && scan.rows.is_empty() { return None; }
-    let canonical = json!({
-        "items": scan.rows,
-        "coverage": {
-            "machine_64": machine64,
-            "machine_32": machine32,
-            "loaded_users_complete": user_complete,
-            "loaded_user_hives": loaded_users,
-            "all_user_profiles": false,
-            "limited": scan.limited,
+    // Serialize the sorted rows directly: no full serde_json::Value tree.
+    let canonical = serde_json::to_string(&Inventory {
+        complete,
+        coverage: Coverage {
+            machine_64: machine64,
+            machine_32: machine32,
+            loaded_users_complete: user_complete,
+            loaded_user_hives: loaded_users,
+            all_user_profiles: false,
+            limited: scan.limited,
         },
-        "complete": complete,
-    }).to_string();
+        items: &scan.rows,
+    }).ok()?.into_boxed_str();
     Some(Snapshot { collected_at: unix_now(), complete, hash: digest(canonical.as_bytes()), canonical })
 }
 
@@ -484,6 +515,7 @@ mod tests {
         };
         scan.insert(item.clone());
         let bytes = scan.bytes;
+        assert_eq!(bytes, serde_json::to_vec(&item).unwrap().len() + 1);
         scan.insert(item.clone());
         assert_eq!(scan.rows.len(), 1);
         assert_eq!(scan.bytes, bytes);
@@ -497,14 +529,14 @@ mod tests {
 
     #[test]
     fn upload_preserves_canonical_bytes_and_escapes_identity() {
-        let canonical = json!({"items":[{"name":"测试 \"app\""}],"complete":true}).to_string();
+        let canonical = json!({"items":[{"name":"测试 \"app\""}],"complete":true}).to_string().into_boxed_str();
         let snapshot = Snapshot { collected_at: 100, complete: true,
             hash: digest(canonical.as_bytes()), canonical };
         let body = upload_body(&snapshot, "id\"\\", "uuid");
         let value: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(value["id"], "id\"\\");
         assert_eq!(value["hash"], snapshot.hash);
-        assert_eq!(value["inventory"].to_string(), snapshot.canonical);
+        assert_eq!(value["inventory"].to_string(), snapshot.canonical.as_ref());
         assert!(body.ends_with(&format!(",\"inventory\":{}}}", snapshot.canonical)));
     }
     #[test]
