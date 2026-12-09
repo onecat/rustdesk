@@ -97,6 +97,8 @@ async fn start_hbbs_sync_async() {
     let mut telemetry = crate::managed_config::ManagedTelemetry::default();
     #[cfg(target_os = "windows")]
     let mut assets = crate::managed_assets::AssetInventory::default();
+    #[cfg(target_os = "windows")]
+    let mut software = crate::managed_software::SoftwareInventory::default();
     loop {
         tokio::select! {
             _ = interval.tick() => {
@@ -113,7 +115,10 @@ async fn start_hbbs_sync_async() {
                     continue;
                 }
                 #[cfg(target_os = "windows")]
-                assets.tick();
+                {
+                    assets.tick();
+                    software.tick(&url, &id, &crate::encode64(hbb_common::get_uuid())).await;
+                }
                 let conns = Connection::alive_conns();
                 if info_uploaded.uploaded && (url != info_uploaded.url || id != info_uploaded.id) {
                     info_uploaded.uploaded = false;
@@ -279,12 +284,21 @@ async fn start_hbbs_sync_async() {
                 v["modified_at"] = json!(modified_at);
                 #[cfg(target_os = "windows")]
                 telemetry.append_to(&mut v);
+                #[cfg(target_os = "windows")]
+                {
+                    v["asset_inventory_status"] = assets.status();
+                    v["software_inventory_status"] = software.status();
+                }
                 let response = super::managed_api::sync_post(url.clone(), v.to_string(), &mut blocked_until).await;
                 if let Err(err) = &response {
                     hbb_common::throttled_log!(API_LOG_INTERVAL, warn, "Heartbeat failed: {err:?}");
                 }
                 if let Ok(s) = response {
                     if let Ok(mut rsp) = serde_json::from_str::<HashMap::<&str, Value>>(&s) {
+                        #[cfg(target_os = "windows")]
+                        if rsp.remove("software_inventory").and_then(|v| v.as_bool()) == Some(true) {
+                            software.request_resend();
+                        }
                         if rsp.remove("sysinfo").is_some() {
                             #[cfg(target_os = "windows")]
                             assets.request_refresh();
