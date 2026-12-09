@@ -829,21 +829,22 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
             uni_links.as_str(),
             false,
         );
-        let res = res || crate::platform::send_message_to_hnwd(
+        let app_name = crate::get_app_name();
+        let res = res || (app_name != "RustDesk" && crate::platform::send_message_to_hnwd(
             &crate::platform::FLUTTER_RUNNER_WIN32_WINDOW_CLASS,
-            &crate::get_app_name(),
+            &app_name,
             (WM_USER + 2) as _,
             uni_links.as_str(),
             false,
-        );
+        ));
         // An older managed main window may still be alive during upgrade.
-        let res = res || crate::platform::send_message_to_hnwd(
+        let res = res || (app_name != "CatDesk" && crate::platform::send_message_to_hnwd(
             &crate::platform::FLUTTER_RUNNER_WIN32_WINDOW_CLASS,
             "CatDesk",
             (WM_USER + 2) as _,
             uni_links.as_str(),
             false,
-        );
+        ));
         return if res { None } else { Some(Vec::new()) };
     }
     #[cfg(target_os = "macos")]

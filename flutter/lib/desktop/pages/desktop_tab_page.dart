@@ -19,81 +19,110 @@ class DesktopTabPage extends StatefulWidget {
   @override
   State<DesktopTabPage> createState() => _DesktopTabPageState();
 
+  static bool _settingsVerificationInProgress = false;
+
   static Future<bool> _verifySettingsPassword() async {
+    // This overlay uses a fixed tag. Never let a second click replace the
+    // active dialog or let a late native reply complete a dismissed dialog.
+    if (_settingsVerificationInProgress) return false;
+    _settingsVerificationInProgress = true;
     final controller = TextEditingController();
     String errorText = '';
-
-    final result = await gFFI.dialogManager.show<bool>(
-      (setState, close, context) {
-        Future<void> submit() async {
-          final password = controller.text;
-          if (password.isEmpty) {
-            setState(() {
-              errorText = translate('Password Required');
-            });
-            return;
+    bool busy = false;
+    bool closed = false;
+    try {
+      final result = await gFFI.dialogManager.show<bool>(
+        (setState, close, context) {
+          void finish(bool result) {
+            if (closed) return;
+            closed = true;
+            close(result);
           }
 
-          final ok =
-              await bind.mainVerifyManagedPassword(password: password);
-          if (ok) {
-            controller.clear();
-            close(true);
-          } else {
-            controller.clear();
+          Future<void> submit() async {
+            if (closed || busy) return;
+            final password = controller.text;
+            if (password.isEmpty) {
+              setState(() {
+                errorText = translate('Password Required');
+              });
+              return;
+            }
             setState(() {
-              errorText = translate('Wrong Password');
+              busy = true;
+              errorText = '';
             });
+            bool ok = false;
+            try {
+              ok = await bind.mainVerifyManagedPassword(password: password);
+            } catch (_) {
+              // An exception is a failed authentication attempt.
+            }
+            if (closed) return;
+            controller.clear();
+            if (ok) {
+              finish(true);
+            } else {
+              setState(() {
+                busy = false;
+                errorText = translate('Wrong Password');
+              });
+            }
           }
-        }
 
-        return CustomAlertDialog(
-          title: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.lock_outline, color: MyTheme.accent),
-              Text(translate('Settings')).paddingOnly(left: 10),
-            ],
-          ),
-          content: ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 420),
-            child: TextField(
-              controller: controller,
-              obscureText: true,
-              autofocus: true,
-              decoration: InputDecoration(
-                labelText: translate('Password'),
-                errorText: errorText.isEmpty ? null : errorText,
-              ),
-              onChanged: (_) {
-                if (errorText.isNotEmpty) {
-                  setState(() {
-                    errorText = '';
-                  });
-                }
-              },
-              onSubmitted: (_) => submit(),
-            ).workaroundFreezeLinuxMint(),
-          ),
-          actions: [
-            dialogButton(
-              'Cancel',
-              onPressed: () => close(false),
-              isOutline: true,
+          return CustomAlertDialog(
+            title: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.lock_outline, color: MyTheme.accent),
+                Text(translate('Settings')).paddingOnly(left: 10),
+              ],
             ),
-            dialogButton('OK', onPressed: submit),
-          ],
-          onSubmit: submit,
-          onCancel: () => close(false),
-        );
-      },
-      clickMaskDismiss: false,
-      backDismiss: true,
-      tag: 'managed-settings-password',
-    );
-
-    controller.dispose();
-    return result == true;
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 420),
+              child: TextField(
+                controller: controller,
+                obscureText: true,
+                autofocus: true,
+                enabled: !busy,
+                decoration: InputDecoration(
+                  labelText: translate('Password'),
+                  errorText: errorText.isEmpty ? null : errorText,
+                ),
+                onChanged: (_) {
+                  if (!closed && errorText.isNotEmpty) {
+                    setState(() {
+                      errorText = '';
+                    });
+                  }
+                },
+                onSubmitted: (_) => submit(),
+              ).workaroundFreezeLinuxMint(),
+            ),
+            actions: [
+              dialogButton(
+                'Cancel',
+                onPressed: () => finish(false),
+                isOutline: true,
+              ),
+              dialogButton('OK', onPressed: submit),
+            ],
+            onSubmit: submit,
+            onCancel: () => finish(false),
+          );
+        },
+        clickMaskDismiss: false,
+        backDismiss: true,
+        tag: 'managed-settings-password',
+      );
+      return result == true;
+    } catch (_) {
+      return false;
+    } finally {
+      closed = true;
+      controller.dispose();
+      _settingsVerificationInProgress = false;
+    }
   }
 
   static Future<void> onAddSetting(
