@@ -427,6 +427,14 @@ pub(crate) fn server_settings_locked() -> bool {
     true
 }
 
+/// Reject alternate ID servers even if a caller bypasses the UI.
+pub(crate) fn check_managed_peer(peer: &str, has_other_server: bool) -> hbb_common::ResultType<()> {
+    if server_settings_locked() && (peer.contains('@') || has_other_server) {
+        hbb_common::bail!("Cross-server connections are disabled by CatDesk policy");
+    }
+    Ok(())
+}
+
 /// A server-supplied relay must not introduce an arbitrary network destination.
 pub(crate) fn check_managed_relay(endpoint: &str) -> hbb_common::ResultType<()> {
     if server_settings_locked() && !endpoint.eq_ignore_ascii_case("rustdesk-relay.catmak.name:21117") {
@@ -437,6 +445,17 @@ pub(crate) fn check_managed_relay(endpoint: &str) -> hbb_common::ResultType<()> 
 
 #[cfg(test)]
 mod managed_network_tests {
+    #[test]
+    fn cross_server_ids_are_rejected_but_direct_targets_are_retained() {
+        for peer in ["123456789", "192.168.1.5", "host.example:21118", "[2001:db8::1]:21118"] {
+            assert!(super::check_managed_peer(peer, false).is_ok());
+            assert!(super::check_managed_peer(peer, true).is_err());
+        }
+        for peer in ["123@public", "123@other.example", "123@rustdesk-server.catmak.name"] {
+            assert!(super::check_managed_peer(peer, false).is_err());
+        }
+    }
+
     #[test]
     fn only_private_relay_is_permitted() {
         assert!(super::check_managed_relay("rustdesk-relay.catmak.name:21117").is_ok());
