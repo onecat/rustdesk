@@ -594,6 +594,7 @@ impl<T: InvokeUiSession> Session<T> {
         let id = self.get_id();
         let session_id = self.lc.read().unwrap().session_id;
         *self.last_audit_note.lock().unwrap() = note.clone();
+        if url.is_empty() { return; }
         std::thread::spawn(move || {
             send_note(url, id, session_id, note);
         });
@@ -2111,5 +2112,12 @@ async fn start_one_port_forward<T: InvokeUiSession>(
 #[tokio::main(flavor = "current_thread")]
 async fn send_note(url: String, id: String, sid: u64, note: String) {
     let body = serde_json::json!({ "id": id, "session_id": sid, "note": note });
+    #[cfg(target_os = "windows")]
+    match crate::hbbs_http::managed_api::note_post(url, body.to_string()).await {
+        Ok(response) if (200..300).contains(&response.status) => {},
+        Ok(response) => log::warn!("Managed audit note rejected (HTTP {})", response.status),
+        Err(_) => log::warn!("Managed audit note request failed"),
+    }
+    #[cfg(not(target_os = "windows"))]
     allow_err!(crate::post_request(url, body.to_string(), "").await);
 }
