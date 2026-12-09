@@ -772,6 +772,15 @@ mod managed_windows_version_tests {
 
 #[cfg(test)]
 mod managed_telemetry_tests {
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn dashboard_native_disk_cache_smoke() {
+        let (total, free, refreshed) = dashboard_disk(true);
+        assert!(refreshed, "local system drive query failed");
+        assert!(matches!((total, free), (Some(t), Some(f)) if t > 0 && f <= t));
+        assert_eq!(dashboard_disk(false), (total, free, false));
+    }
+
     use super::*;
 
     #[test]
