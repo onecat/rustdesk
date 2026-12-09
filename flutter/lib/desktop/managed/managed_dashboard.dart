@@ -23,7 +23,8 @@ class ManagedDashboardPage extends StatefulWidget {
 class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     with WidgetsBindingObserver, WindowListener {
   Timer? _systemTimer;
-  Timer? _ipTimer;
+  Timer? _visibleRefreshTimer;
+  bool _dashboardRefreshBusy = false;
   Timer? _adminLockTimer;
   Timer? _securityTimer;
 
@@ -63,15 +64,12 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     WidgetsBinding.instance.addObserver(this);
     gFFI.serverModel.addListener(_onServerModelChanged);
     _loadStaticInfo();
-    _refreshIp();
-    _refreshSystemInfo();
     _updates.addListener(_onUpdateState);
-    _refreshRuntime();
+    managedMainWindowShown.addListener(_scheduleVisibleRefresh);
+    _scheduleVisibleRefresh();
     _systemTimer = Timer.periodic(const Duration(seconds: 10), (_) {
-      _refreshSystemInfo();
-      _refreshRuntime();
+      unawaited(_refreshDashboard());
     });
-    _ipTimer = Timer.periodic(const Duration(seconds: 10), (_) => _refreshIp());
     _securityTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_adminUnlocked && bind.mainIsWindowsSessionLocked()) {
         _lock();
@@ -115,7 +113,8 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     WidgetsBinding.instance.removeObserver(this);
     gFFI.serverModel.removeListener(_onServerModelChanged);
     _systemTimer?.cancel();
-    _ipTimer?.cancel();
+    _visibleRefreshTimer?.cancel();
+    managedMainWindowShown.removeListener(_scheduleVisibleRefresh);
     _adminLockTimer?.cancel();
     _securityTimer?.cancel();
     _managedTargetController.dispose();
@@ -128,9 +127,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
     if (state == AppLifecycleState.resumed) {
-      _refreshIp();
-      _refreshSystemInfo();
-      _refreshRuntime();
+      _scheduleVisibleRefresh();
     }
   }
 
@@ -146,6 +143,41 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     // A session/idle lock can happen while minimized. Apply the current
     // mode when restored, rather than moving the minimized native window.
     _syncWindowMode();
+    _scheduleVisibleRefresh();
+  }
+
+  @override
+  void onWindowFocus() {
+    _scheduleVisibleRefresh();
+  }
+
+  // Coalesce restore/focus/resumed/show notifications. A single delayed retry
+  // covers a native visibility transition; no additional periodic timer.
+  void _scheduleVisibleRefresh() {
+    if (!mounted) return;
+    _visibleRefreshTimer?.cancel();
+    _visibleRefreshTimer = Timer(const Duration(milliseconds: 100), () async {
+      if (!mounted) return;
+      if (!await _shouldRefresh()) {
+        if (!mounted) return;
+        _visibleRefreshTimer = Timer(const Duration(milliseconds: 250), () {
+          unawaited(_refreshDashboard());
+        });
+        return;
+      }
+      await _refreshDashboard();
+    });
+  }
+
+  Future<void> _refreshDashboard() async {
+    if (!mounted || _dashboardRefreshBusy) return;
+    _dashboardRefreshBusy = true;
+    try {
+      if (!await _shouldRefresh() || !mounted) return;
+      await Future.wait([_refreshIp(), _refreshSystemInfo(), _refreshRuntime()]);
+    } finally {
+      _dashboardRefreshBusy = false;
+    }
   }
 
   void _recordAdminActivity() {
@@ -275,10 +307,11 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
             (decoded['uptime'] as num?)?.toInt() ?? _uptimeSeconds;
         final diskTotal = (decoded['disk_total'] as num?)?.toInt() ?? 0;
         final diskAvailable = (decoded['disk_available'] as num?)?.toInt() ?? 0;
-        if (diskTotal > 0) {
+        if (diskTotal > 0 && diskAvailable >= 0 && diskAvailable <= diskTotal) {
           _diskTotalBytes = diskTotal;
           _diskAvailableBytes = diskAvailable;
-          _lastDiskRefresh = DateTime.now();
+          // A normal 10s cache read must not postpone the actual disk scan.
+          if (refreshDisk) _lastDiskRefresh = DateTime.now();
         }
       });
     } catch (e) {
