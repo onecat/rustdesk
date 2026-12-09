@@ -256,3 +256,21 @@ R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身�
 - [R11 API V1.2 资产清单接口](docs/CATDESK_API_V1.2.md)
 
 - [R12 API V1.3 软件资产与时效性](docs/CATDESK_API_V1.3.md)
+
+
+### NET — R12 网络收敛（候选）
+
+| ID | 策略 | 验收 |
+|---|---|---|
+| NET-01 | 无外部 STUN/TURN，关闭双向 WebRTC，默认启动不检测 IPv6 | 无默认 STUN DNS/UDP；保留可选本地 IPv6 路由判断 |
+| NET-02 | 禁止 @public | 连接前拒绝 |
+| NET-03 | 禁止所有 ID@server；仅私有 Relay 域名 21117 | ID/局域网/IP 直连及中继回归 |
+| NET-04 | 固定 ID/API，无官方或旧 IPC/文件名覆盖回退 | 配置覆盖测试 |
+| NET-05 | 更新全链路 HTTPS、指定域名、拒绝未知重定向，限制 manifest 读取 | GitHub 与备用线路实际下载验证 |
+| NET-06 | 八条严格 API 路径；角色切换带 Token 及原签名，独立冷却；通用 HTTP 关闭 | 后端联调 |
+| NET-07 | 构建时移除自动 nip.io DNS 转换 | IPv6-only 网络与中继回归 |
+| NET-08 | 禁用 Telegram/OIDC、地址簿网络及录像上传；保留本地 TOTP/录像 | 旧配置不发起网络请求 |
+| NET-09 | 隐藏 Windows 不再使用的上游网站/隐私/帮助更新入口，关闭旧更新下载 | 原非 Windows 源码/许可证/注释保留 |
+| NET-10 | 固定域名清单、锁定子模块补丁检查、专项 Rust 测试及 Flutter analyze | CI 与 Windows 实际抓包 |
+
+详见 [R12 网络访问策略](docs/managed-1.5.3-R12-network-policy.md)。
