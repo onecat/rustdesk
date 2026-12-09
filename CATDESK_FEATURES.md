@@ -6,7 +6,7 @@
 
 - 官方基线：RustDesk 1.5.3，`95cca3f661f635b3cc85c04935fe8d96d8f432ef`。
 - 正式版基线：CatDesk **1.5.3-R10 / Build 1025**，MSI revision 30001025；发布任务 [#69](https://github.com/onecat/rustdesk/actions/runs/48093142448) 已成功创建 Release、验证资产并回读 Stable manifest（100% rollout，非强制）。正式 Tag `managed-1.5.3-R10` 指向构建源码 `c7486d4c9d0b39b41a8a6384b78b719a92f01032`。
-- 开发候选：**1.5.3-R11 / Build 1026**，MSI revision 30001026；基于 R10 正式版及发布后文档，新增低频 Windows 资产清单，API V1.2。R10 仍为 Stable；R11 待 Windows CI、API 联调及实机验收，禁止自动晋升。
+- 开发候选：**1.5.3-R12 / Build 1027**，MSI revision 30001027，API V1.3；基于 R11 #72 已通过 Windows 测试和 MSI 构建的源码，R11 未晋升 Stable；R12 待验证，R10 仍为 Stable。
 - 初次盘点：2026-12-08。GitHub compare 对官方基线返回 R8 领先 53 个提交、51 个变更文件；R9 在本文档提交前领先 54 个提交。提交数/文件数不等于功能数。
 - 下文「基线」表示版本文档或相关源码所支持的保留要求，并非逐项实机测试结论；R8 功能基线保留于 R10，R9/R10 API 功能已随 R10 正式发布。「待核」表示已有历史线索但未获得充分证据，不得当作当前已实现功能。
 - 编号长期稳定，禁止复用已退役编号；表内同类行为可作为一个回归项，不按代码文件机械计数。除特别标明外，适用 Windows Managed 客户端。
@@ -155,7 +155,20 @@ R9/R10 复审修正（R11 候选生效）：API-03～06 增加独立同步/审�
 | AST-05 | 多网卡 IP/MAC、适配器名称、类型和默认网关 | 同上 | 双栈、多网卡、VPN、无网关、字段同网卡 |
 | AST-06 | 静态/动态各一个独立低频 worker、静态 24h、动态 10min、主动刷新最短 60s、失败退避 | 同上；`src/hbbs_http/sync.rs` | 心跳及远程连接不阻塞；每组单在途 worker；失败不增长线程 |
 | AST-07 | 资产仅追加至 sysinfo，快照变化才主动上报，原确认及退避保持；V1.2 兼容旧客户端 | 同上；`docs/CATDESK_API_V1.2.md` | 首次补发、相同快照、变化、失败重试、主动刷新 |
-| AST-08 | 本地只读原生采集，IP Helper 无新增网络探测，限制数组/字符串/JSON 大小；不采集软件、密钥或实时性能数据 | 同上 | 超限/空值、无敏感正文日志及额外命令进程 |
+| AST-08 | 本地只读原生采集，IP Helper 无新增网络探测，限制数组/字符串/JSON 大小；R11 硬件模块不采集软件、密钥或实时性能数据；R12 独立软件模块见 SW | 同上 | 超限/空值、无敏感正文日志及额外命令进程 |
+
+### SW — R12 软件资产与时效性（候选）
+
+| ID | 功能 / 保留行为 | 主要实现位置 | 回归验收 |
+|---|---|---|---|
+| SW-01 | Windows 已安装软件，系统32/64位及已加载普通用户注册表，只读 | `src/managed_software.rs` | SYSTEM/便携、用户 hive、权限及覆盖 |
+| SW-02 | 软件名称、版本、发行商、登记日期/目录/容量及 MSI 产品标识 | 同上 | 缺失、异常及超限字段；无产品密钥 |
+| SW-03 | 固定每日采集、启动延迟60秒、无提前扫描，完全失败1小时退避 | 同上 | 连续后台请求不改变采集计划 |
+| SW-04 | 稳定排序、去重、清单 hash、内容变化上报、部分结果标记 | 同上 | 无变化不重传；缺失不是卸载 |
+| SW-05 | 独立严格 HTTPS 软件接口、独立429、缓存重传、单任务有界 | `src/hbbs_http/managed_api.rs`；`sync.rs`；`docs/CATDESK_API_V1.3.md` | 旧后端404、失败退避、正常心跳 |
+| AST-09 | 硬件/软件真实采集时间及完整性；轻量心跳状态不触发全量 | `src/managed_assets.rs`；`src/managed_software.rs` | 相同内容、部分失败、保留旧快照时间 |
+| UI-13 | 托盘/恢复后合并刷新、10秒周期和隐藏跳过保持 | `managed_dashboard.dart`；`common.dart` | 恢复、显示、重复事件 |
+| UI-14 | 系统盘60秒真实刷新，普通缓存读取不重置时间 | `managed_dashboard.dart` | 连续显示和失败保留 |
 
 R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身份认证的替代品；服务端仍应限流、设备授权及容量限制。服务端改造不属于 R9 客户端提交范围。
 
@@ -187,13 +200,14 @@ R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身�
 | 1.5.3-R8 | 1023 | 用户批准的正式发布，保留 R7 行为 |
 | 1.5.3-R9 | 1024 | API Token 认证候选，不自动晋升 Stable |
 | 1.5.3-R10 | 1025 | R9 认证及设备版本、网络、系统和服务遥测；已发布 Stable |
-| 1.5.3-R11 | 1026 | 低频 Windows 硬件资产快照、API V1.2；候选 |
+| 1.5.3-R11 | 1026 | 低频 Windows 硬件资产快照、API V1.2；#72 测试及构建成功，未发布 |
+| 1.5.3-R12 | 1027 | 每日软件清单、资产时效性、首页刷新修复、API V1.3；候选 |
 
 ### 构建任务维护策略（R10）
 
 - 仅保留 CatDesk Managed Windows x64 MSI 的目标分支自动测试构建和手动入口；正式发布仍需显式 `publish_release=true` 和用户批准。
 - `bridge.yml`、`third-party-RustDeskTempTopMostWindow.yml` 及其他 `workflow_call` 依赖保留。
-- `ci.yml`、`flutter-ci.yml`、`fdroid.yml`、`flutter-tag.yml`、`flutter-nightly.yml`、`update-webpki-roots.yml` 在 R10/R11 分支仅保留手动入口；不得因上游版本迁移恢复 push/PR/tag/schedule 等无关自动触发。
+- `ci.yml`、`flutter-ci.yml`、`fdroid.yml`、`flutter-tag.yml`、`flutter-nightly.yml`、`update-webpki-roots.yml` 在 R10/R11/R12 分支仅保留手动入口；不得因上游版本迁移恢复 push/PR/tag/schedule 等无关自动触发。
 - 主分支的 Stable reconcile 保留 release published/manual 触发；旧 release train 不自动触发。历史 workflow 记录和发布资产不删除。
 - 每次迁移检查默认分支与开发分支的工作流触发条件；核实 Actions 实际 run，不能用代码提交代替构建成功。
 
@@ -240,3 +254,5 @@ R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身�
 - [R10 API V1.1 telemetry extension](docs/CATDESK_API_V1.1.md)
 - [R10 正式发布记录](docs/managed-1.5.3-R10-release.md)
 - [R11 API V1.2 资产清单接口](docs/CATDESK_API_V1.2.md)
+
+- [R12 API V1.3 软件资产与时效性](docs/CATDESK_API_V1.3.md)
