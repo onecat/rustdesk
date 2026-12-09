@@ -552,7 +552,8 @@ fn should_try_fallback(status: reqwest::StatusCode) -> bool {
 
 #[cfg(target_os = "windows")]
 fn fetch_text_with_fallback(primary: &str, prefer_fallback: bool) -> ResultType<(String, bool)> {
-    if !primary.starts_with("https://github.com/") {
+    if !primary.starts_with(MANAGED_REPO_RELEASE_PREFIX)
+        || !reqwest::Url::parse(primary).map_or(false, |url| allowed_update_destination(&url)) {
         bail!("Managed update URL is not an approved GitHub URL: {}", primary);
     }
 
@@ -827,6 +828,9 @@ fn download_managed_package(
 
 #[cfg(target_os = "windows")]
 fn download_package_from_source(url: &str, part_path: &Path, expected_size: u64) -> ResultType<()> {
+    if !reqwest::Url::parse(url).map_or(false, |url| allowed_update_destination(&url)) {
+        bail!("Managed update source not permitted");
+    }
     let mut offset = fs::metadata(part_path).map(|m| m.len()).unwrap_or(0);
     if offset > expected_size {
         fs::remove_file(part_path).ok();
