@@ -221,7 +221,11 @@ class _DesktopTabPageState extends State<DesktopTabPage> with WindowListener {
                             ? Icons.lock_open_rounded
                             : Icons.lock_rounded,
                         onTap: () {
-                          if (!_managedEntries.isAdminUnlocked) {
+                          if (bind.mainIsWindowsSessionLocked()) {
+                            return;
+                          }
+                          if (!_managedEntries.isAdminUnlocked &&
+                              tabController.state.value.selected != 0) {
                             tabController.jumpToByKey(kTabLabelHomePage);
                           }
                           _managedEntries.requestAdminAction();
@@ -243,6 +247,7 @@ class _DesktopTabPageState extends State<DesktopTabPage> with WindowListener {
                           DesktopTabPage.onAddSetting(entryStillVisible: () =>
                               mounted && _managedEntries.visible &&
                               _managedEntries.generation == generation &&
+                              !bind.mainIsWindowsSessionLocked() &&
                               !bind.isIncomingOnly() &&
                               !bind.isDisableSettings());
                         },

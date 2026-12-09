@@ -15,6 +15,7 @@ class ManagedEntryVisibility extends ChangeNotifier {
 
   bool get visible => _revealed || _adminUnlocked;
   bool get isAdminUnlocked => _adminUnlocked;
+  int get generation => _generation;
 
   // The dashboard owns all authentication and locking. The title bar only
   // dispatches a request to its currently mounted dashboard.
@@ -33,7 +34,6 @@ class ManagedEntryVisibility extends ChangeNotifier {
     _adminAction = null;
     super.dispose();
   }
-  int get generation => _generation;
 
   void _clearTaps() {
     _count = 0;

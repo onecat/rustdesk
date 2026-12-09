@@ -68,6 +68,18 @@ void main() {
     expect(calls, 2);
   });
 
+  test('revoking a revealed entry invalidates an outstanding verification', () {
+    taps(0, 5);
+    final generation = entries.generation;
+    expect(entries.visible, isTrue);
+    entries.reset();
+    expect(entries.visible, isFalse);
+    expect(entries.generation, isNot(generation));
+    taps(3000, 5);
+    expect(entries.visible, isTrue);
+    expect(entries.generation, isNot(generation));
+  });
+
   test('ordinary window hide discards partial clicks and stale requests', () {
     taps(0, 4);
     final generation = entries.generation;

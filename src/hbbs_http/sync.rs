@@ -25,8 +25,30 @@ const UPLOAD_SYSINFO_TIMEOUT: Duration = Duration::from_secs(120);
 const TIME_CONN: Duration = Duration::from_secs(3);
 
 #[cfg(not(target_os = "ios"))]
-fn heartbeat_due(has_connections: bool, age: Option<Duration>) -> bool {
-    has_connections || age.map_or(true, |age| age >= TIME_HEARTBEAT)
+fn heartbeat_due(has_connections: bool, age: Option<Duration>, state_changed: bool) -> bool {
+    has_connections || state_changed || age.map_or(true, |age| age >= TIME_HEARTBEAT)
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Default)]
+struct HeartbeatState {
+    device: Option<(String, String)>,
+    had_connections: bool,
+}
+
+#[cfg(target_os = "windows")]
+impl HeartbeatState {
+    fn changed(&self, url: &str, id: &str, has_connections: bool) -> bool {
+        !matches!(&self.device, Some((u, i)) if u == url && i == id)
+            || (self.had_connections && !has_connections)
+    }
+
+    fn record_attempt(&mut self, url: &str, id: &str, has_connections: bool) {
+        if !matches!(&self.device, Some((u, i)) if u == url && i == id) {
+            self.device = Some((url.to_owned(), id.to_owned()));
+        }
+        self.had_connections = has_connections;
+    }
 }
 
 #[cfg(not(any(target_os = "ios")))]
@@ -100,6 +122,8 @@ async fn start_hbbs_sync_async() {
         TIME_CONN,
     ));
     let mut last_sent: Option<Instant> = None;
+    #[cfg(target_os = "windows")]
+    let mut heartbeat_state = HeartbeatState::default();
     let mut info_uploaded = InfoUploaded::default();
     let mut sysinfo_ver = "".to_owned();
     let mut blocked_until: Option<Instant> = None;
@@ -123,6 +147,7 @@ async fn start_hbbs_sync_async() {
                     {
                         software.cancel_upload();
                         client_config.reset();
+                        heartbeat_state = HeartbeatState::default();
                     }
                     *PRO.lock().unwrap() = false;
                     continue;
@@ -132,6 +157,7 @@ async fn start_hbbs_sync_async() {
                     {
                         software.cancel_upload();
                         client_config.reset();
+                        heartbeat_state = HeartbeatState::default();
                     }
                     continue;
                 }
@@ -299,10 +325,17 @@ async fn start_hbbs_sync_async() {
                     hbb_common::throttled_log!(API_LOG_INTERVAL, warn, "Managed API authentication or rate limit cooldown");
                     continue;
                 }
-                if !heartbeat_due(!conns.is_empty(), last_sent.map(|x| x.elapsed())) {
+                let has_connections = !conns.is_empty();
+                #[cfg(target_os = "windows")]
+                let state_changed = heartbeat_state.changed(&url, &id, has_connections);
+                #[cfg(not(target_os = "windows"))]
+                let state_changed = false;
+                if !heartbeat_due(has_connections, last_sent.map(|x| x.elapsed()), state_changed) {
                     continue;
                 }
                 last_sent = Some(Instant::now());
+                #[cfg(target_os = "windows")]
+                heartbeat_state.record_attempt(&url, &id, has_connections);
                 let mut v = Value::default();
                 v["id"] = json!(id);
                 let uuid = crate::encode64(hbb_common::get_uuid());
@@ -663,14 +696,34 @@ mod strategy_tests {
         assert_eq!(TIME_HEARTBEAT, Duration::from_secs(300));
         assert_eq!(TIME_CONN, Duration::from_secs(3));
         assert_eq!(UPLOAD_SYSINFO_TIMEOUT, Duration::from_secs(120));
-        assert!(heartbeat_due(false, None));
-        assert!(!heartbeat_due(false, Some(Duration::ZERO)));
-        assert!(!heartbeat_due(false, Some(Duration::from_secs(15))));
-        assert!(!heartbeat_due(false, Some(Duration::from_secs(299))));
-        assert!(heartbeat_due(false, Some(Duration::from_secs(300))));
+        assert!(heartbeat_due(false, None, false));
+        assert!(!heartbeat_due(false, Some(Duration::ZERO), false));
+        assert!(!heartbeat_due(false, Some(Duration::from_secs(15)), false));
+        assert!(!heartbeat_due(false, Some(Duration::from_secs(299)), false));
+        assert!(heartbeat_due(false, Some(Duration::from_secs(300)), false));
         // An active session bypasses idle gating on the next internal tick.
-        assert!(heartbeat_due(true, Some(Duration::ZERO)));
-        assert!(heartbeat_due(true, Some(Duration::from_secs(3))));
+        assert!(heartbeat_due(true, Some(Duration::ZERO), false));
+        assert!(heartbeat_due(true, Some(Duration::from_secs(3)), false));
+        assert!(heartbeat_due(false, Some(Duration::ZERO), true));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn heartbeat_state_reports_last_session_exit_and_identity_changes_once() {
+        use super::HeartbeatState;
+        let mut state = HeartbeatState::default();
+        assert!(state.changed("url", "id", false));
+        state.record_attempt("url", "id", false);
+        assert!(!state.changed("url", "id", false));
+        state.record_attempt("url", "id", true);
+        assert!(!state.changed("url", "id", true));
+        assert!(state.changed("url", "id", false));
+        state.record_attempt("url", "id", false);
+        assert!(!state.changed("url", "id", false));
+        assert!(state.changed("url", "new-id", false));
+        assert!(state.changed("new-url", "id", false));
+        state = HeartbeatState::default();
+        assert!(state.changed("url", "id", false));
     }
 
     #[test]

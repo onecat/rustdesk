@@ -82,8 +82,14 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
       unawaited(_refreshDashboard());
     });
     _securityTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_adminUnlocked && bind.mainIsWindowsSessionLocked()) {
-        _lock();
+      if ((_adminUnlocked || _managedEntries.visible) &&
+          bind.mainIsWindowsSessionLocked()) {
+        if (_adminUnlocked) {
+          _lock();
+        } else {
+          // Revoke even a merely revealed entry, including a pending dialog.
+          _managedEntries.reset();
+        }
       }
     });
   }
@@ -428,7 +434,8 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
   }
 
   Future<void> _unlock({int initialTab = 1}) async {
-    if (_unlockDialogOpen || !_managedEntries.visible || _adminUnlocked) return;
+    if (_unlockDialogOpen || !_managedEntries.visible || _adminUnlocked ||
+        bind.mainIsWindowsSessionLocked()) return;
     _unlockDialogOpen = true;
     final entryGeneration = _managedEntries.generation;
     final controller = TextEditingController();
@@ -446,11 +453,17 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
                 busy = true;
                 errorText = '';
               });
-              final ok = await bind.mainVerifyManagedAdminPassword(
-                  password: controller.text);
+              bool ok = false;
+              try {
+                ok = await bind.mainVerifyManagedAdminPassword(
+                    password: controller.text);
+              } catch (_) {
+                // Treat a native verification failure as a denial, not an unlock.
+              }
               if (!ok) {
                 await Future.delayed(const Duration(milliseconds: 500));
-                if (dialogContext.mounted) {
+                if (dialogContext.mounted &&
+                    ModalRoute.of(dialogContext)?.isCurrent == true) {
                   setDialogState(() {
                     busy = false;
                     errorText = '密码错误';
@@ -460,9 +473,11 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
               }
               // A hide/lock or dismissed dialog during native verification
               // must not resurrect a hidden entry or unlock a stale window.
-              if (!mounted || !dialogContext.mounted) return;
+              if (!mounted || !dialogContext.mounted ||
+                  ModalRoute.of(dialogContext)?.isCurrent != true) return;
               if (!_managedEntries.visible ||
-                  _managedEntries.generation != entryGeneration) {
+                  _managedEntries.generation != entryGeneration ||
+                  bind.mainIsWindowsSessionLocked()) {
                 Navigator.of(dialogContext).pop();
                 return;
               }
