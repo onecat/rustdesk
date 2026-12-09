@@ -274,3 +274,9 @@ R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身�
 | NET-10 | 固定域名清单、11处锁定子模块完整补丁检查、8组35项专项 Rust 测试及 Flutter analyze | CI 与 Windows 实际抓包 |
 
 详见 [R12 网络访问策略](docs/managed-1.5.3-R12-network-policy.md)。
+
+
+### CFG — R13 客户端配置管理（部分实施候选，未验收）
+
+- V1.4：复用心跳的 get_config、client_config、set_config、config_result、config_ack；固定低风险显示字段与有界内存回执，不增加 API 路径或轮询。
+- 非提升权限的便携主进程配置读写候选；安装版用户作用域适配及后台实现尚缺，禁止宣称完整支持。详见 [V1.4 候选契约](docs/CATDESK_API_V1.4.md)。R12/R10 基线和发布状态不变。

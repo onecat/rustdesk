@@ -1354,12 +1354,16 @@ pub fn account_auth_result() -> String {
 
 #[cfg(feature = "flutter")]
 pub fn set_user_default_option(key: String, value: String) {
+    #[cfg(target_os = "windows")]
+    let Ok(_lock) = crate::managed_client_config::DISPLAY_CONFIG_LOCK.lock() else { return; };
     use hbb_common::config::UserDefaultConfig;
     UserDefaultConfig::load().set(key, value);
 }
 
 #[cfg(feature = "flutter")]
 pub fn get_user_default_option(key: String) -> String {
+    #[cfg(target_os = "windows")]
+    let Ok(_lock) = crate::managed_client_config::DISPLAY_CONFIG_LOCK.lock() else { return String::new(); };
     use hbb_common::config::UserDefaultConfig;
     UserDefaultConfig::load().get(&key)
 }

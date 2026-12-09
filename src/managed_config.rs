@@ -8,8 +8,8 @@ use std::{collections::HashMap, net::Ipv4Addr, sync::Mutex};
 #[cfg(not(target_os = "windows"))]
 use hbb_common::sysinfo::Disks;
 
-pub(crate) const MANAGED_VERSION: &str = "1.5.3-R12";
-pub(crate) const MANAGED_BUILD: u64 = 1027;
+pub(crate) const MANAGED_VERSION: &str = "1.5.3-R13";
+pub(crate) const MANAGED_BUILD: u64 = 1028;
 // Existing public server key, shared by configuration and socket authentication.
 pub(crate) const MANAGED_SERVER_PUBLIC_KEY: &str = "LmNVkrH1xApjMUUdBggKBz9NCieG+jBS8te9pmrdZcQ=";
 pub(crate) const MANAGED_UPDATE_MANIFEST_BASE: &str =

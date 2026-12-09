@@ -99,6 +99,8 @@ async fn start_hbbs_sync_async() {
     let mut assets = crate::managed_assets::AssetInventory::default();
     #[cfg(target_os = "windows")]
     let mut software = crate::managed_software::SoftwareInventory::default();
+    #[cfg(target_os = "windows")]
+    let mut client_config = crate::managed_client_config::ClientConfigState::default();
     loop {
         tokio::select! {
             _ = interval.tick() => {
@@ -106,13 +108,19 @@ async fn start_hbbs_sync_async() {
                 let id = Config::get_id();
                 if url.is_empty() {
                     #[cfg(target_os = "windows")]
-                    software.cancel_upload();
+                    {
+                        software.cancel_upload();
+                        client_config.reset();
+                    }
                     *PRO.lock().unwrap() = false;
                     continue;
                 }
                 if config::option2bool("stop-service", &Config::get_option("stop-service")) {
                     #[cfg(target_os = "windows")]
-                    software.cancel_upload();
+                    {
+                        software.cancel_upload();
+                        client_config.reset();
+                    }
                     continue;
                 }
                 #[cfg(target_os = "windows")]
@@ -301,6 +309,9 @@ async fn start_hbbs_sync_async() {
                 {
                     v["asset_inventory_status"] = assets.status();
                     v["software_inventory_status"] = software.status();
+                    client_config.observe_identity(&url, &id, &uuid);
+                    client_config.collect().await;
+                    client_config.append(&mut v);
                 }
                 let response = super::managed_api::sync_post(url.clone(), v.to_string(), &mut blocked_until).await;
                 if let Err(err) = &response {
@@ -340,6 +351,17 @@ async fn start_hbbs_sync_async() {
                                 }
                             }
                         }
+                        #[cfg(target_os = "windows")]
+                        if client_config.has_activity(&rsp) {
+                            // Ignore replies for a device or service state that changed in flight.
+                            if Config::get_id() != id || crate::encode64(hbb_common::get_uuid()) != uuid
+                                || heartbeat_url() != url || config::option2bool("stop-service", &Config::get_option("stop-service"))
+                            {
+                                client_config.reset();
+                            } else {
+                                client_config.on_response(&mut rsp);
+                            }
+                        }
                     }
                 }
             }
@@ -370,6 +392,15 @@ const BLOCKED_CONFIG_OPTIONS: &[&str] = &[
     keys::OPTION_ALLOW_INSECURE_TLS_FALLBACK,
     keys::OPTION_ALLOW_WEBSOCKET,
     keys::OPTION_WEBSOCKET_PORT,
+    // V1.4-managed/read-only preferences must not be written via the legacy Config2 strategy.
+    keys::OPTION_DISABLE_UDP,
+    keys::OPTION_ENABLE_TCP_PUNCH,
+    keys::OPTION_ENABLE_UDP_PUNCH,
+    keys::OPTION_ENABLE_IPV6_PUNCH,
+    keys::OPTION_ENABLE_WEBRTC,
+    keys::OPTION_VIEW_STYLE,
+    keys::OPTION_SCROLL_STYLE,
+    keys::OPTION_IMAGE_QUALITY,
     // Authentication and credentials.
     "2fa",
     "bot",
@@ -603,7 +634,7 @@ mod tests {
 
 #[cfg(test)]
 mod strategy_tests {
-    use super::{filter_config_options, HashMap};
+    use super::{filter_config_options, HashMap, keys};
 
     #[test]
     fn strategy_cannot_replace_or_clear_server_trust_and_credentials() {
@@ -618,6 +649,14 @@ mod strategy_tests {
                 "allow-insecure-tls-fallback",
                 "allow-websocket",
                 "websocket-port",
+                "disable-udp",
+                keys::OPTION_ENABLE_TCP_PUNCH,
+                keys::OPTION_ENABLE_UDP_PUNCH,
+                keys::OPTION_ENABLE_IPV6_PUNCH,
+                keys::OPTION_ENABLE_WEBRTC,
+                "view_style",
+                "scroll_style",
+                "image_quality",
                 "2fa",
                 "bot",
                 "preset-address-book-password",

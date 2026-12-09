@@ -1,0 +1,29 @@
+# CatDesk API V1.4 — 客户端配置管理（R13 部分实施候选）
+
+基线 R12 ef33b340，R13 / Build 1028。Stable 不变。本分支未验收，不可发布或部署到生产。
+
+## 心跳扩展
+
+保持原 HTTPS443、精确八条路径、Bearer Token、15s/3s 心跳和其他接口不变。
+服务端心跳响应：{"get_config":true} 或 {"set_config":{"request_id":"10001","options":{"view_style":"adaptive","scroll_style":"scrollbar","image_quality":"balanced"}}}。
+请求 ID 1–64 ASCII 字母、数字、连字符或下划线；每次最多32项及8KiB（解析后紧凑编码）。只允许已登记的目标值，不支持切换、命令、脚本、任意 key。
+客户端下次可用心跳追加 client_config（当前实际可读取的设置）及 config_result（request_id、success、options 或 error/failed_option）。回执未确认则重发；服务端收到并持久化回执后返回 {"config_ack":"10001"}。服务端收到 client_config 后停止发送 get_config:true（有效 JSON 响应中缺省/false 即确认该读结果）；无任务时省略字段。每设备仅允许一个待处理修改，服务端持久化、授权、有效期、审计及幂等存储。重复结果不得重复记账。客户端最多一个按需阻塞 I/O worker（复用已有 Tokio runtime，无新定时器或外部请求），结果仅在内存；同设备上一次确认 ID 有界缓存。重启后按当前值比较，无跨重启 exactly-once 保证。
+
+## 首批字段及实际范围
+
+- view_style: adaptive/original
+- scroll_style: scrollauto/scrolledge/scrollbar
+- image_quality: balanced/best/low（custom 可读取，不下发）
+- display_scope: current_user_defaults / unavailable；默认显示仅影响使用默认值的新会话，不覆盖单独 peer 设置或运行中会话。
+- tcp_punch_enabled、udp_punch_enabled、ipv6_punch_enabled：用户配置开关，不等于实际直连结果；用户不可用时 null。
+- disable_udp、use_websocket、id_registration_transport (udp/tcp/wss，配置推导，并非连接状态)、webrtc_enabled、id_server、relay_server、api_server（未登记时 null）、managed_auto_update_enabled（安装状态和定制更新开关推导）只读。
+- 仅非提升权限、非 SYSTEM 的便携主进程能读写本用户现有 _default.toml；安装版及非主进程显示字段 null、写入 permission_denied。不得使用 SYSTEM 路径或猜测用户目录冒充成功。安装版真实登录用户配置 IPC 适配、其他普通偏好和语言的作用域尚未实现，属于未完成验收项。
+- 批次先完整检查白名单和类型，再使用原配置存储函数单次写入并读回核验。保留其他 TOML 字段；损坏/超限文件不覆盖；相同值不写入。保存失败尝试返回实际值。只串行化便携主进程 GUI/远程操作，跨进程并发仍需进一步验证。
+- 错误：invalid_request、unsupported_option、invalid_value、locked_option、permission_denied、save_failed、verify_failed。无可关联的合法 request_id 时忽略。
+- 旧 strategy 入口额外禁止本接口管理的显示键及网络传输开关，不把原有设备权限策略功能替换成显示配置；其既有广泛策略兼容性与完全统一白名单之间仍有待明确的设计冲突。新接口不使用该入口。
+- 共享 Token 不能证明设备身份；管理端需独立管理员权限和设备归属检查，只允许低风险配置。客户端不开放凭证、密码、访问权限、TLS 或任意设置。
+- 设备 ID/UUID/URL 变更和停用清理结果、取消尚未写入的 worker；不能撤回已完成的文件写入。未完成 worker 保留句柄防止无限并发。
+
+## 实施与验收状态
+
+本提交是客户端候选的部分实施，不声称方案全部完成。专项测试加入 Windows CI，尚未执行确认。生产 API 后端源码未定位到可访问的仓库（onecat/api 为无关服务），未实施后台任务/权限/审计或联调。没有 Windows 实机、服务器部署权限和性能基线；服务模式、跨进程并发、旧端兼容、CPU/内存/网络及完整回归均未验收。R13 工作流仅触发候选构建，现有发布条件仍不允许 R13 晋升 Stable。全部通过后才可宣布实施完成。

@@ -10,7 +10,7 @@ on:
         type: boolean
   push:
     branches:
-      - rustdesk-managed-1.5.3-r12
+      - rustdesk-managed-1.5.3-r13
     paths-ignore:
       - ".github/workflows/managed-windows-msi.yml"
 
@@ -29,8 +29,8 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_ROOT: "C:\\vcpkg"
   VERSION: "1.5.3"
-  MANAGED_VERSION: "1.5.3-R12"
-  MANAGED_BUILD: "1027"
+  MANAGED_VERSION: "1.5.3-R13"
+  MANAGED_BUILD: "1028"
   MSI_REVISION_BASE: "30000000"
   # Public, stable salt for Managed permanent-password hashing. Keep unchanged
   # across future Managed releases so remembered peer credentials remain valid.
@@ -341,12 +341,12 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value "RUSTDESK_ADMIN_PASSWORD_HASH=$adminStorage"
           Add-Content -Path $env:GITHUB_ENV -Value "RUSTDESK_ADMIN_PASSWORD_SALT=$adminSalt"
 
-      - name: Test R9-R12 managed API, telemetry and native inventory
+      - name: Test R9-R13 managed API, telemetry, native inventory and configuration
         shell: pwsh
         env:
           CATDESK_API_TOKEN: ${{ secrets.CATDESK_API_TOKEN }}
         run: |
-          foreach ($suite in @("hbbs_http::managed_api::tests", "managed_config::managed_telemetry_tests", "managed_config::managed_windows_version_tests", "managed_assets::tests", "managed_software::tests", "managed_config::managed_network_tests", "updater::managed_network_tests", "rendezvous_mediator::tests::managed_relay_request_requires_private_endpoint")) {
+          foreach ($suite in @("hbbs_http::managed_api::tests", "managed_config::managed_telemetry_tests", "managed_config::managed_windows_version_tests", "managed_assets::tests", "managed_software::tests", "managed_config::managed_network_tests", "updater::managed_network_tests", "rendezvous_mediator::tests::managed_relay_request_requires_private_endpoint", "managed_client_config::tests", "hbbs_http::sync::strategy_tests")) {
             cargo test --locked --release --lib --features hwcodec,vram,flutter $suite -- --test-threads=1
             if ($LASTEXITCODE -ne 0) { throw "Managed tests failed: $suite" }
           }

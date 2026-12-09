@@ -6,6 +6,8 @@ mod managed_config;
 mod managed_assets;
 #[cfg(target_os = "windows")]
 mod managed_software;
+#[cfg(target_os = "windows")]
+mod managed_client_config;
 /// cbindgen:ignore
 pub mod platform;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
