@@ -130,7 +130,7 @@ fn decode_string(bytes: &[u8], max_chars: usize, complete: &mut bool) -> Option<
         let start = trimmed.as_ptr() as usize - result.as_ptr() as usize;
         let end = start + trimmed.len();
         result.truncate(end);
-        result.drain(..start);
+        drop(result.drain(..start));
     }
     Some(result)
 }
@@ -314,6 +314,7 @@ pub(crate) struct SoftwareInventory {
     acknowledged: Option<UploadKey>,
     acknowledged_at: Option<Instant>,
     uploading: Option<(UploadKey, tokio::task::JoinHandle<hbb_common::ResultType<Response>>)>,
+    discard_upload_result: bool,
     upload_after: Option<Instant>,
 }
 
@@ -322,7 +323,7 @@ impl Default for SoftwareInventory {
         Self {
             next_due: Instant::now() + START_DELAY, worker: None, snapshot: None,
             last_attempt_at: None, last_success_at: None, attempt_status: "not_collected",
-            acknowledged: None, acknowledged_at: None, uploading: None, upload_after: None,
+            acknowledged: None, acknowledged_at: None, uploading: None, discard_upload_result: false, upload_after: None,
         }
     }
 }
@@ -341,6 +342,7 @@ impl SoftwareInventory {
             // Keep the handle until it finishes; never overlap a cancelled
             // upload with a replacement. Cancellation cannot retract bytes
             // already accepted by the server.
+            self.discard_upload_result = true;
             task.abort();
         }
     }
@@ -394,7 +396,11 @@ impl SoftwareInventory {
         // Await only a finished task; HTTP I/O runs on the existing runtime.
         if self.uploading.as_ref().map_or(false, |(_, task)| task.is_finished()) {
             if let Some((key, task)) = self.uploading.take() {
+                let discard = std::mem::take(&mut self.discard_upload_result);
                 match task.await {
+                    // A completed request can race with cancellation. Never
+                    // acknowledge the old identity or apply its retry state.
+                    _ if discard => {},
                     Ok(Ok(response)) if (200..300).contains(&response.status)
                         && response.body == "SOFTWARE_UPDATED" => {
                         self.acknowledged = Some(key);
