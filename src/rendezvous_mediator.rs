@@ -909,6 +909,9 @@ impl RendezvousMediator {
         peer_addr: SocketAddr,
         meta: ConnectionMeta,
     ) -> ResultType<String> {
+        if crate::managed_config::server_settings_locked() {
+            return Ok(String::new());
+        }
         let Some(slot) = AnswererSlot::take() else {
             hbb_common::throttled_log!(
                 ICE_LOG_INTERVAL,
@@ -1106,11 +1109,10 @@ impl RendezvousMediator {
         // (ws), so answer with full ICE and let a direct pair form.
         let webrtc_relay_only =
             ph.force_relay && !WebRTCStream::endpoint_declares_all_ice(&ph.webrtc_sdp_offer);
-        // No enable-webrtc check here: it is LocalConfig, which the UI process writes and never
-        // syncs over IPC, so this (server) process would read the private-server default of "N"
-        // and refuse to answer in exactly the self-hosted deployments the transport is for.
-        // A proxy still rules it out — ICE would bypass it and leak the real IP.
-        let webrtc_viable = !ph.webrtc_sdp_offer.is_empty()
+        // Unlike a user preference, the managed policy is fixed in every process.
+        // Refuse inbound WebRTC offers as well as outgoing offers.
+        let webrtc_viable = !crate::managed_config::server_settings_locked()
+            && !ph.webrtc_sdp_offer.is_empty()
             && !Config::is_proxy()
             && (!webrtc_relay_only || WebRTCStream::has_turn_server());
         let webrtc_sdp_answer = if webrtc_viable {
@@ -1900,7 +1902,7 @@ mod tests {
     }
 
     #[test]
-    fn relay_request_must_name_a_relay_this_peer_offered() {
+    fn managed_relay_request_requires_private_endpoint() {
         let host: std::net::SocketAddr = "127.0.0.1:21116".parse().unwrap();
         let mediator = RendezvousMediator {
             addr: host.into_target_addr().unwrap(),
