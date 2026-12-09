@@ -119,7 +119,7 @@ async fn start_hbbs_sync_async() {
                 {
                     // Software has its own rate-limit scope; a sync-only 429
                     // must not cancel it. The shared auth guard still applies.
-                    software.tick(&url, &id, &crate::encode64(hbb_common::get_uuid())).await;
+                    software.tick(&url, &id).await;
                 }
                 if blocked_until.map(|until| Instant::now() < until).unwrap_or(false) {
                     continue;
@@ -158,7 +158,10 @@ async fn start_hbbs_sync_async() {
                 if need_upload {
                     v["version"] = json!(crate::VERSION);
                     v["id"] = json!(id);
-                    v["uuid"] = json!(crate::encode64(hbb_common::get_uuid()));
+                    let uuid = crate::encode64(hbb_common::get_uuid());
+                    #[cfg(target_os = "windows")]
+                    software.observe_uuid(&uuid);
+                    v["uuid"] = json!(uuid);
                     let ab_name = Config::get_option(keys::OPTION_PRESET_ADDRESS_BOOK_NAME);
                     if !ab_name.is_empty() {
                         v[keys::OPTION_PRESET_ADDRESS_BOOK_NAME] = json!(ab_name);
@@ -282,7 +285,10 @@ async fn start_hbbs_sync_async() {
                 last_sent = Some(Instant::now());
                 let mut v = Value::default();
                 v["id"] = json!(id);
-                v["uuid"] = json!(crate::encode64(hbb_common::get_uuid()));
+                let uuid = crate::encode64(hbb_common::get_uuid());
+                #[cfg(target_os = "windows")]
+                software.observe_uuid(&uuid);
+                v["uuid"] = json!(uuid);
                 v["ver"] = json!(hbb_common::get_version_number(crate::VERSION));
                 if !conns.is_empty() {
                     v["conns"] = json!(conns);
