@@ -574,6 +574,36 @@ mod tests {
         assert!(body.ends_with(&format!(",\"inventory\":{}}}", snapshot.canonical)));
     }
     #[test]
+    fn direct_serialization_preserves_inventory_schema_and_order() {
+        let item = Item {
+            name: "测试 App".to_owned(), version: Some("1.0".to_owned()),
+            publisher: None, install_date: None, install_location: None,
+            estimated_size_kib: None, registry_view: "64-bit", scope: "machine",
+            product_code: None,
+        };
+        let mut rows = BTreeSet::new();
+        rows.insert(item.clone());
+        let mut second = item;
+        second.name = "Other".to_owned();
+        rows.insert(second);
+        let inventory = Inventory {
+            complete: true,
+            coverage: Coverage {
+                machine_64: true, machine_32: true, loaded_users_complete: true,
+                loaded_user_hives: 0, all_user_profiles: false, limited: false,
+            },
+            items: &rows,
+        };
+        let encoded = serde_json::to_string(&inventory).unwrap();
+        let data: Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(data["items"], json!(&rows));
+        assert_eq!(data["complete"], true);
+        assert_eq!(data["coverage"]["all_user_profiles"], false);
+        assert_eq!(data["coverage"]["machine_64"], true);
+        assert_eq!(encoded, serde_json::to_string(&inventory).unwrap());
+    }
+
+    #[test]
     fn local_read_only_inventory_smoke() {
         let snapshot = collect().expect("local uninstall registry unavailable");
         assert_eq!(snapshot.hash, digest(snapshot.canonical.as_bytes()));
