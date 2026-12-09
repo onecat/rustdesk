@@ -492,12 +492,31 @@ fn check_managed_update() -> ResultType<CheckOutcome> {
 }
 
 #[cfg(target_os = "windows")]
+fn allowed_update_destination(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(url.host_str(), Some(
+            "github.com" | "gh.catmak.name" | "release-assets.githubusercontent.com"
+            | "objects.githubusercontent.com" | "github-releases.githubusercontent.com"
+        ))
+}
+
+#[cfg(target_os = "windows")]
 fn strict_update_client(request_timeout: Duration) -> ResultType<reqwest::blocking::Client> {
     Ok(reqwest::blocking::Client::builder()
         .use_rustls_tls()
         .connect_timeout(MANAGED_CONNECT_TIMEOUT)
         .timeout(request_timeout)
-        .redirect(reqwest::redirect::Policy::limited(10))
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 || !allowed_update_destination(attempt.url()) {
+                attempt.error("Managed update redirect destination not permitted")
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()?)
 }
 
@@ -543,14 +562,15 @@ fn fetch_text_with_fallback(primary: &str, prefer_fallback: bool) -> ResultType<
         let client = strict_update_client(MANAGED_MANIFEST_TIMEOUT)?;
         match client.get(url).send() {
             Ok(response) if response.status().is_success() => {
-                let bytes = response.bytes()?;
+                let mut bytes = Vec::new();
+                response.take((MANAGED_MAX_MANIFEST_BYTES + 1) as u64).read_to_end(&mut bytes)?;
                 if bytes.len() > MANAGED_MAX_MANIFEST_BYTES {
                     bail!(
                         "Managed update manifest is too large: {} bytes",
                         bytes.len()
                     );
                 }
-                let text = String::from_utf8(bytes.to_vec())
+                let text = String::from_utf8(bytes)
                     .map_err(|_| hbb_common::anyhow::anyhow!("Managed update manifest is not UTF-8"))?;
                 return Ok((text, *is_fallback));
             }
@@ -620,7 +640,12 @@ fn validate_managed_manifest(payload: &ManagedManifestPayload, expected_channel:
     {
         bail!("Managed update package SHA-256 is invalid");
     }
-    if !payload.package.url.starts_with(MANAGED_REPO_RELEASE_PREFIX)
+    let package_url = reqwest::Url::parse(&payload.package.url)?;
+    if !allowed_update_destination(&package_url)
+        || package_url.host_str() != Some("github.com")
+        || package_url.query().is_some() || package_url.fragment().is_some()
+        || !payload.package.url.starts_with(MANAGED_REPO_RELEASE_PREFIX)
+        || !package_url.path().starts_with("/onecat/rustdesk/releases/download/")
         || !payload.package.url.to_ascii_lowercase().ends_with(".msi")
     {
         bail!(
@@ -1372,4 +1397,29 @@ pub fn check_update_as_root() -> ResultType<bool> {
         );
     }
     result.map(|_| true)
+}
+
+
+#[cfg(all(test, target_os = "windows"))]
+mod managed_network_tests {
+    use super::*;
+    #[test]
+    fn only_approved_https_update_redirects() {
+        for value in [
+            "https://github.com/onecat/rustdesk/releases/download/managed-update/stable.json",
+            "https://gh.catmak.name/https://github.com/onecat/rustdesk/releases/download/managed-update/stable.json",
+            "https://release-assets.githubusercontent.com/a?signature=x",
+            "https://objects.githubusercontent.com/a",
+            "https://github-releases.githubusercontent.com/a",
+        ] {
+            assert!(allowed_update_destination(&reqwest::Url::parse(value).unwrap()));
+        }
+        for value in [
+            "http://github.com/a", "https://github.com:444/a", "https://github.com.evil.test/a",
+            "https://user@github.com/a", "https://github.com@evil.test/a",
+            "https://api.github.com/a", "https://127.0.0.1/a", "https://evil.test/a",
+        ] {
+            assert!(!allowed_update_destination(&reqwest::Url::parse(value).unwrap()));
+        }
+    }
 }
