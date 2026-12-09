@@ -15,6 +15,10 @@ class HttpService {
     Map<String, String>? headers,
     dynamic body,
   }) async {
+    if (isWindows) {
+      // CatDesk's native telemetry/updater use their own strict network clients.
+      throw StateError('Generic HTTP requests are disabled by CatDesk policy');
+    }
     headers ??= {'Content-Type': 'application/json'};
 
     // Use Rust HTTP implementation for non-web platforms for consistency.
