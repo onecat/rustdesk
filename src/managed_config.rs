@@ -2,9 +2,11 @@ use base::config::keys;
 use hbb_common::{
     config::{self, Config},
     lazy_static,
-    sysinfo::{Disks, System},
+    sysinfo::System,
 };
 use std::{collections::HashMap, net::Ipv4Addr, sync::Mutex};
+#[cfg(not(target_os = "windows"))]
+use hbb_common::sysinfo::Disks;
 
 pub(crate) const MANAGED_VERSION: &str = "1.5.3-R12";
 pub(crate) const MANAGED_BUILD: u64 = 1027;
@@ -36,7 +38,10 @@ lazy_static::lazy_static! {
     /// Reuse one sysinfo instance so CPU utilization has a previous sample and
     /// the dashboard does not repeatedly rebuild expensive system state.
     static ref MANAGED_SYSTEM_INFO: Mutex<System> = Mutex::new(System::new());
+    #[cfg(not(target_os = "windows"))]
     static ref MANAGED_DISKS: Mutex<Disks> = Mutex::new(Disks::new());
+    #[cfg(target_os = "windows")]
+    static ref MANAGED_DASHBOARD_DISK: Mutex<Option<(u64, u64)>> = Mutex::new(None);
     static ref MANAGED_LAN_ROUTES: Mutex<HashMap<String, ManagedLanRoute>> =
         Mutex::new(HashMap::new());
 }
@@ -45,6 +50,36 @@ lazy_static::lazy_static! {
 struct ManagedLanRoute {
     reported_ips: Vec<String>,
     source_ips: Vec<String>,
+}
+
+// Only query the system drive for the dashboard. Do not enumerate all
+// volumes (including remote/removable media) every minute.
+#[cfg(target_os = "windows")]
+fn dashboard_disk(refresh: bool) -> (Option<u64>, Option<u64>, bool) {
+    use windows::{core::PCWSTR, Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW}};
+    let Ok(mut cache) = MANAGED_DASHBOARD_DISK.lock() else {
+        return (None, None, false);
+    };
+    let mut refreshed = false;
+    if refresh {
+        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_owned());
+        let bytes = drive.as_bytes();
+        if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            let path = [bytes[0].to_ascii_uppercase() as u16, b':' as u16, b'\\' as u16, 0];
+            let (mut total, mut free) = (0u64, 0u64);
+            if unsafe { GetDriveTypeW(PCWSTR(path.as_ptr())) } == 3
+                && unsafe { GetDiskFreeSpaceExW(PCWSTR(path.as_ptr()), Some(&mut free), Some(&mut total), None) }.is_ok()
+                && total > 0 && free <= total
+            {
+                *cache = Some((total, free));
+                refreshed = true;
+            }
+        }
+    }
+    match *cache {
+        Some((total, free)) => (Some(total), Some(free), refreshed),
+        None => (None, None, false),
+    }
 }
 
 /// Lightweight system snapshot for the Cat dashboard.
@@ -69,10 +104,19 @@ pub(crate) fn managed_system_info_json(refresh_disk: bool) -> String {
         .map(|cpu| cpu.brand().trim().to_owned())
         .unwrap_or_default();
 
+    // Release the CPU/memory mutex before the optional disk query.
+    let memory_total = sys.total_memory();
+    let memory_used = sys.used_memory();
+    let uptime = sys.uptime();
+    drop(sys);
+    #[cfg(target_os = "windows")]
+    let (disk_total, disk_available, disk_refreshed) = dashboard_disk(refresh_disk);
+    #[cfg(not(target_os = "windows"))]
+    let (disk_total, disk_available, disk_refreshed) = {
     let system_drive = std::env::var("SystemDrive")
         .unwrap_or_else(|_| "C:".to_owned())
         .to_lowercase();
-    let (disk_total, disk_available) = match MANAGED_DISKS.lock() {
+    let (total, free) = match MANAGED_DISKS.lock() {
         Ok(mut disks) => {
             if refresh_disk {
                 disks.refresh_list();
@@ -92,15 +136,18 @@ pub(crate) fn managed_system_info_json(refresh_disk: bool) -> String {
         }
         Err(_) => (0, 0),
     };
+    (Some(total), Some(free), refresh_disk && total > 0 && free <= total)
+    };
 
     serde_json::json!({
         "cpu_usage": cpu_usage,
         "cpu_brand": cpu_brand,
-        "memory_total": sys.total_memory(),
-        "memory_used": sys.used_memory(),
-        "uptime": sys.uptime(),
+        "memory_total": memory_total,
+        "memory_used": memory_used,
+        "uptime": uptime,
         "disk_total": disk_total,
         "disk_available": disk_available,
+        "disk_refreshed": disk_refreshed,
     })
     .to_string()
 }
