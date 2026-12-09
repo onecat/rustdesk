@@ -278,7 +278,7 @@ pub(crate) async fn software_post(url: String, body: String) -> ResultType<Respo
 
 /// Heartbeat/system-information failures must not be parsed as success.
 /// Apply a bounded cooldown across the sync loop without changing its
-/// normal 15-second/3-second schedule.
+/// normal idle/active heartbeat schedule or internal task tick.
 pub(crate) async fn sync_post(
     url: String, body: String, blocked_until: &mut Option<hbb_common::tokio::time::Instant>,
 ) -> ResultType<String> {

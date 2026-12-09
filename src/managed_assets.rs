@@ -33,7 +33,7 @@ use windows::{
 };
 
 const STATIC_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
-const DYNAMIC_INTERVAL: Duration = Duration::from_secs(10 * 60);
+const DYNAMIC_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const FORCE_INTERVAL: Duration = Duration::from_secs(60);
 const FAILED_STATIC_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const FAILED_DYNAMIC_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -771,8 +771,8 @@ fn collect_adapters(active_only: bool) -> Option<Vec<Value>> {
             "index": index, "name": name, "type": adapter_type(row.IfType),
             "mac_address": mac, "ipv4": ipv4, "ipv6": ipv6,
         });
-        // Only enrich the 10-minute asset inventory. The existing 60-second
-        // telemetry path must retain its exact fields and cost.
+        // Only enrich the daily asset inventory (or an existing forced refresh).
+        // The five-minute telemetry path must retain its exact fields and cost.
         if !active_only {
             adapter["model"] = json!(adapter_model(base, len, row.Description.0));
             adapter["manufacturer"] = json!(adapter_guid(base, len, row.AdapterName.0)
@@ -864,6 +864,34 @@ mod tests {
         assert_eq!(bytes, b"null");
         let (value, bytes) = bounded_section(json!({"model":"A"}));
         assert_eq!(bytes, serde_json::to_vec(&value).unwrap());
+    }
+
+    #[test]
+    fn daily_dynamic_refresh_preserves_force_and_failure_intervals() {
+        let now = Instant::now();
+        let mut state = Collector::default();
+        assert_eq!(STATIC_INTERVAL, Duration::from_secs(86400));
+        assert_eq!(DYNAMIC_INTERVAL, Duration::from_secs(86400));
+        assert_eq!(FORCE_INTERVAL, Duration::from_secs(60));
+        assert_eq!(FAILED_STATIC_INTERVAL, Duration::from_secs(3600));
+        assert_eq!(FAILED_DYNAMIC_INTERVAL, Duration::from_secs(600));
+        assert!(state.can_start(now, false));
+        state.last_started = Some(now);
+        assert!(state.record_result_at(now, Some((json!({"network_adapters":[]}), true)),
+            100, DYNAMIC_INTERVAL, FAILED_DYNAMIC_INTERVAL));
+        assert!(!state.can_start(now + Duration::from_secs(600), false));
+        assert!(!state.can_start(now + Duration::from_secs(86399), false));
+        assert!(state.can_start(now + DYNAMIC_INTERVAL, false));
+        assert!(!state.can_start(now + Duration::from_secs(59), true));
+        assert!(state.can_start(now + FORCE_INTERVAL, true));
+
+        let failed_at = now + FORCE_INTERVAL;
+        state.last_started = Some(failed_at);
+        assert!(!state.record_result_at(failed_at, None, 200, DYNAMIC_INTERVAL, FAILED_DYNAMIC_INTERVAL));
+        assert!(!state.can_start(failed_at + FORCE_INTERVAL, true));
+        assert!(!state.can_start(failed_at + Duration::from_secs(599), false));
+        assert!(state.can_start(failed_at + FAILED_DYNAMIC_INTERVAL, false));
+        assert_eq!(state.snapshot, Some(json!({"network_adapters":[]})));
     }
 
     #[test]

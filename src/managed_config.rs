@@ -160,8 +160,16 @@ pub(crate) fn managed_system_info_json(refresh_disk: bool) -> String {
     .to_string()
 }
 
+#[cfg(target_os = "windows")]
+const MANAGED_TELEMETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
+
+#[cfg(target_os = "windows")]
+fn managed_telemetry_due(age: Option<std::time::Duration>) -> bool {
+    age.map_or(true, |age| age >= MANAGED_TELEMETRY_INTERVAL)
+}
+
 /// Device telemetry is cached by the sync loop, not by remote session workers.
-/// Refresh at most once per minute; both sysinfo and heartbeat use the snapshot.
+/// Refresh on demand at most once per five minutes; sysinfo and heartbeat share the snapshot.
 #[cfg(target_os = "windows")]
 #[derive(Default)]
 pub(crate) struct ManagedTelemetry {
@@ -174,10 +182,7 @@ impl ManagedTelemetry {
         let Some(target) = target.as_object_mut() else {
             return;
         };
-        let stale = self.snapshot.as_ref().map_or(true, |(at, _)| {
-            at.elapsed() >= std::time::Duration::from_secs(60)
-        });
-        if stale {
+        if managed_telemetry_due(self.snapshot.as_ref().map(|(at, _)| at.elapsed())) {
             let snapshot = collect_managed_telemetry();
             self.snapshot = Some((std::time::Instant::now(), snapshot));
         }
@@ -865,6 +870,17 @@ mod managed_telemetry_tests {
         assert_eq!(select_telemetry_network(Some(2), &adapters), (Some("10.0.0.2".into()), None));
         assert_eq!(select_telemetry_network(None, &adapters), (Some("192.168.1.10".into()), Some("02:11:22:33:44:55".into())));
         assert_eq!(select_telemetry_network(Some(3), &[]), (None, None));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn telemetry_refreshes_only_after_five_minutes() {
+        use std::time::Duration;
+        assert!(managed_telemetry_due(None));
+        assert!(!managed_telemetry_due(Some(Duration::ZERO)));
+        assert!(!managed_telemetry_due(Some(Duration::from_secs(60))));
+        assert!(!managed_telemetry_due(Some(Duration::from_secs(299))));
+        assert!(managed_telemetry_due(Some(Duration::from_secs(300))));
     }
 
     #[cfg(target_os = "windows")]

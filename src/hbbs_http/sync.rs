@@ -15,9 +15,19 @@ use base::config::keys;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+// R13 Managed Windows: reduce idle API traffic only. Other targets
+// retain the existing cadence, and the internal task/session tick stays at 3s.
+#[cfg(target_os = "windows")]
+const TIME_HEARTBEAT: Duration = Duration::from_secs(300);
+#[cfg(not(target_os = "windows"))]
 const TIME_HEARTBEAT: Duration = Duration::from_secs(15);
 const UPLOAD_SYSINFO_TIMEOUT: Duration = Duration::from_secs(120);
 const TIME_CONN: Duration = Duration::from_secs(3);
+
+#[cfg(not(target_os = "ios"))]
+fn heartbeat_due(has_connections: bool, age: Option<Duration>) -> bool {
+    has_connections || age.map_or(true, |age| age >= TIME_HEARTBEAT)
+}
 
 #[cfg(not(any(target_os = "ios")))]
 lazy_static::lazy_static! {
@@ -289,7 +299,7 @@ async fn start_hbbs_sync_async() {
                     hbb_common::throttled_log!(API_LOG_INTERVAL, warn, "Managed API authentication or rate limit cooldown");
                     continue;
                 }
-                if conns.is_empty() && last_sent.map(|x| x.elapsed() < TIME_HEARTBEAT).unwrap_or(false) {
+                if !heartbeat_due(!conns.is_empty(), last_sent.map(|x| x.elapsed())) {
                     continue;
                 }
                 last_sent = Some(Instant::now());
@@ -645,6 +655,23 @@ mod tests {
 #[cfg(test)]
 mod strategy_tests {
     use super::{filter_config_options, HashMap, keys};
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn idle_heartbeat_is_five_minutes_and_active_tick_is_unchanged() {
+        use super::{heartbeat_due, Duration, TIME_CONN, TIME_HEARTBEAT, UPLOAD_SYSINFO_TIMEOUT};
+        assert_eq!(TIME_HEARTBEAT, Duration::from_secs(300));
+        assert_eq!(TIME_CONN, Duration::from_secs(3));
+        assert_eq!(UPLOAD_SYSINFO_TIMEOUT, Duration::from_secs(120));
+        assert!(heartbeat_due(false, None));
+        assert!(!heartbeat_due(false, Some(Duration::ZERO)));
+        assert!(!heartbeat_due(false, Some(Duration::from_secs(15))));
+        assert!(!heartbeat_due(false, Some(Duration::from_secs(299))));
+        assert!(heartbeat_due(false, Some(Duration::from_secs(300))));
+        // An active session bypasses idle gating on the next internal tick.
+        assert!(heartbeat_due(true, Some(Duration::ZERO)));
+        assert!(heartbeat_due(true, Some(Duration::from_secs(3))));
+    }
 
     #[test]
     fn strategy_cannot_replace_or_clear_server_trust_and_credentials() {
