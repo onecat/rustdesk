@@ -1015,6 +1015,9 @@ def main():
         print(feats)
         return
 
+    if os.name == "nt":
+        subprocess.check_call([sys.executable, "scripts/managed_network_policy.py"])
+
     if os.path.exists(exe_path):
         os.unlink(exe_path)
     if os.path.isfile('/usr/bin/pacman'):
