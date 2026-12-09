@@ -59,6 +59,7 @@ struct Collector {
     retry_at: Option<Instant>,
     running: Option<JoinHandle<(Snapshot, i64)>>,
     collected_at: Option<i64>,
+    content_hash: Option<String>,
     last_attempt_at: Option<i64>,
     last_success_at: Option<i64>,
     complete: Option<bool>,
@@ -103,7 +104,15 @@ impl Collector {
                 if complete { self.last_success_at = Some(collected_at); }
                 // Explicit null means unknown, not deletion; retain prior
                 // server-side values per API contract. No fabricated freshness.
-                (replace_if_changed(&mut self.snapshot, value), complete)
+                let changed = replace_if_changed(&mut self.snapshot, value);
+                // Hash only changed content, never on every heartbeat.
+                if changed || self.content_hash.is_none() {
+                    use sha2::{Digest, Sha256};
+                    self.content_hash = self.snapshot.as_ref()
+                        .and_then(|v| serde_json::to_vec(v).ok())
+                        .map(|bytes| format!("{:x}", Sha256::digest(bytes)));
+                }
+                (changed, complete)
             }
             None => {
                 self.attempt_status = Some("failed");
@@ -149,6 +158,7 @@ impl Collector {
     fn status(&self) -> Value {
         json!({
             "collected_at": self.collected_at,
+            "hash": self.content_hash,
             "last_attempt_at": self.last_attempt_at,
             "last_success_at": self.last_success_at,
             "complete": self.complete,
@@ -797,8 +807,12 @@ mod tests {
         assert_eq!(state.status()["collected_at"], 200);
         assert!(!state.record_result_at(now, None, 300, STATIC_INTERVAL, FAILED_STATIC_INTERVAL));
         assert_eq!(state.status()["last_success_at"], 200);
+        let hash = state.status()["hash"].clone();
+        assert_eq!(hash.as_str().unwrap().len(), 64);
         assert_eq!(state.status()["collected_at"], 200);
         assert_eq!(state.status()["status"], "failed");
+        assert!(state.record_result_at(now, Some((json!({"model":"B"}), true)), 400, STATIC_INTERVAL, FAILED_STATIC_INTERVAL));
+        assert_ne!(state.status()["hash"], hash);
     }
 
     #[test]
