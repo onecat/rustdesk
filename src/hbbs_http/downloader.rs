@@ -74,7 +74,7 @@ pub fn download_file(
     options: DownloadOptions,
 ) -> ResultType<String> {
     if crate::managed_config::managed_updates_enabled() {
-        bail!("Legacy update downloads are disabled; use CatDesk update");
+        bail!("Legacy update downloads are disabled; use the built-in updater");
     }
     let id = url.clone();
     let (tx, rx) = unbounded_channel();

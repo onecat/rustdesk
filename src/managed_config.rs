@@ -437,7 +437,7 @@ pub(crate) fn server_settings_locked() -> bool {
 /// Reject alternate ID servers even if a caller bypasses the UI.
 pub(crate) fn check_managed_peer(peer: &str, has_other_server: bool) -> hbb_common::ResultType<()> {
     if server_settings_locked() && (peer.contains('@') || has_other_server) {
-        hbb_common::bail!("Cross-server connections are disabled by CatDesk policy");
+        hbb_common::bail!("Cross-server connections are disabled");
     }
     Ok(())
 }
@@ -445,7 +445,7 @@ pub(crate) fn check_managed_peer(peer: &str, has_other_server: bool) -> hbb_comm
 /// A server-supplied relay must not introduce an arbitrary network destination.
 pub(crate) fn check_managed_relay(endpoint: &str) -> hbb_common::ResultType<()> {
     if server_settings_locked() && !endpoint.eq_ignore_ascii_case("rustdesk-relay.catmak.name:21117") {
-        hbb_common::bail!("Relay destination is not permitted by CatDesk policy");
+        hbb_common::bail!("Relay destination is not permitted");
     }
     Ok(())
 }

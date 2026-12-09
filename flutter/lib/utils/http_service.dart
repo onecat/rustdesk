@@ -17,7 +17,7 @@ class HttpService {
   }) async {
     if (isWindows) {
       // CatDesk's native telemetry/updater use their own strict network clients.
-      throw StateError('Generic HTTP requests are disabled by CatDesk policy');
+      throw StateError('Generic HTTP requests are disabled by policy');
     }
     headers ??= {'Content-Type': 'application/json'};
 

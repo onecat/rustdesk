@@ -1656,7 +1656,7 @@ where
 /// - If fallback also fails, returns the original HTTP result (text or error).
 pub async fn post_request(url: String, body: String, header: &str) -> ResultType<String> {
     if cfg!(target_os = "windows") && crate::managed_config::server_settings_locked() {
-        bail!("Generic HTTP requests are disabled by CatDesk policy");
+        bail!("Generic HTTP requests are disabled by policy");
     }
     with_tcp_proxy_fallback(
         &url,
@@ -1693,7 +1693,7 @@ pub async fn post_request_with_status(
     header: &str,
 ) -> ResultType<(u16, String)> {
     if cfg!(target_os = "windows") && crate::managed_config::server_settings_locked() {
-        bail!("Generic HTTP requests are disabled by CatDesk policy");
+        bail!("Generic HTTP requests are disabled by policy");
     }
     if should_use_raw_tcp_for_api(&url) {
         return post_request_via_tcp_proxy_status(&url, &body, header).await;
@@ -1987,7 +1987,7 @@ pub async fn http_request_sync(
     header: String,
 ) -> ResultType<String> {
     if cfg!(target_os = "windows") && crate::managed_config::server_settings_locked() {
-        bail!("Generic HTTP requests are disabled by CatDesk policy");
+        bail!("Generic HTTP requests are disabled by policy");
     }
     with_tcp_proxy_fallback(
         &url,

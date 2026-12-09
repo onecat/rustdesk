@@ -123,7 +123,7 @@ pub(super) fn verified_update_artifact_from_release_page_url(
 
 fn fetch_update_sidecar_bytes(url: &str) -> ResultType<Vec<u8>> {
     if crate::managed_config::managed_updates_enabled() {
-        hbb_common::bail!("Official upstream update metadata is disabled; use CatDesk update");
+        hbb_common::bail!("Upstream update metadata is disabled; use the built-in updater");
     }
     let client = create_http_client_with_url_strict(url)?;
     let mut response = client

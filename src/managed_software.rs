@@ -388,7 +388,7 @@ impl SoftwareInventory {
                     self.attempt_status = "failed";
                     self.last_attempt_at = Some(unix_now());
                     self.next_due = now + FAILED_INTERVAL;
-                    log::warn!("CatDesk software inventory worker could not start");
+                    log::warn!("Failed to start software inventory worker");
                 }
             }
         }
@@ -413,14 +413,14 @@ impl SoftwareInventory {
                             FAILED_INTERVAL
                         } else { UPLOAD_RETRY };
                         self.upload_after = Some(Instant::now() + response.retry_after.unwrap_or(minimum).max(minimum));
-                        log::warn!("CatDesk software inventory upload rejected (HTTP {})", response.status);
+                        log::warn!("Software inventory upload rejected (HTTP {})", response.status);
                     }
                     Err(e) if e.is_cancelled() => {
                         // Intentional cancellation is not a transport failure.
                     }
                     _ => {
                         self.upload_after = Some(Instant::now() + UPLOAD_RETRY);
-                        log::warn!("CatDesk software inventory upload failed");
+                        log::warn!("Software inventory upload failed");
                     }
                 }
             }
@@ -445,7 +445,7 @@ impl SoftwareInventory {
         let body = upload_body(snapshot, id, &key.uuid);
         if body.len() > MAX_PAYLOAD {
             self.upload_after = Some(now + FAILED_INTERVAL);
-            log::warn!("CatDesk software inventory payload exceeds size limit");
+            log::warn!("Software inventory payload exceeds size limit");
             return;
         }
         let endpoint = format!("{base}/api/inventory/software");

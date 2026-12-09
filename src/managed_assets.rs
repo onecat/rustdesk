@@ -131,7 +131,7 @@ impl Collector {
                 let result = match worker.join() {
                     Ok((value, timestamp)) => (Some(value), timestamp),
                     Err(_) => {
-                        log::warn!("CatDesk asset worker failed");
+                        log::warn!("Asset collection worker failed");
                         (None, chrono::Utc::now().timestamp())
                     }
                 };
@@ -146,7 +146,7 @@ impl Collector {
             }) {
                 Ok(worker) => self.running = Some(worker),
                 Err(_) => {
-                    log::warn!("CatDesk asset worker could not start");
+                    log::warn!("Failed to start asset collection worker");
                     self.record_result(now, None, interval, retry);
                 }
             }
@@ -214,7 +214,7 @@ fn bounded_section(value: Value) -> (Value, Vec<u8>) {
     match serde_json::to_vec(&value) {
         Ok(encoded) if encoded.len() <= MAX_SECTION_BYTES => (value, encoded),
         _ => {
-            log::warn!("CatDesk asset section exceeded size limit");
+            log::warn!("Asset inventory section exceeds size limit");
             (Value::Null, b"null".to_vec())
         }
     }

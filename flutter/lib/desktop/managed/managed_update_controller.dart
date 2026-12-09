@@ -101,7 +101,7 @@ class ManagedUpdateController extends ChangeNotifier {
       }
       return true;
     } catch (e) {
-      debugPrint('Failed to load CatDesk update state: $e');
+      debugPrint('Failed to load update state: $e');
       return false;
     }
   }
@@ -125,7 +125,7 @@ class ManagedUpdateController extends ChangeNotifier {
       }
       if (!_disposed) _message = '检查尚未完成，请稍后查看';
     } catch (e) {
-      debugPrint('Failed to request CatDesk update check: $e');
+      debugPrint('Failed to request update check: $e');
       if (!_disposed) _message = '检查请求失败，请稍后重试';
     } finally {
       if (!_disposed) {

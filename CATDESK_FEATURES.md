@@ -291,3 +291,5 @@ R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身�
 - 随机密码字段、刷新提示及失败文案统一为随机密码；内部密码实现不变。
 - Windows 托盘 tooltip 仅 CatDesk 与 IP（未知 --），移除专用于 tooltip 的 1s 会话计数 IPC 查询线程、通道和缓存；保留原 10s IP 检查，只在提示变化时更新，不修改 IPC 协议、会话跟踪、远控安全提示、非 Windows 托盘和原菜单/点击行为。
 - 专项 Flutter 点击序列、锁定、窗口隐藏及 Rust tooltip 测试加入既有 CI；待实际 Windows UI、密码验证、托盘恢复、主题/DPI 与构建确认，不宣称验收通过。
+
+- R13 最终 UI/文案修订（覆盖上述品牌布局及托盘名称）：移除整条首页品牌栏；五连点后在原生标题栏显示纯锁/开锁图标和原设置图标，沿用密码与锁定流程。界面名称及托盘提示改为 RustDesk，字段本机 ID、随机密码、后台服务；底部仍显示 v版本 / Build 构建号。API client_name=CatDesk、managed_version、managed_build 和更新/安装/内部标识不变。九处错误提示、十三处运行日志去除冗余品牌；原窗口查找同步调整并兼容旧标题。见 [实施记录](docs/managed-1.5.3-R13-ui-tray.md)。待 Windows 实机及 CI 验证。

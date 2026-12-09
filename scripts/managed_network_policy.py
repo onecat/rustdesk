@@ -37,7 +37,7 @@ EDITS = [
   [
     "src/socket_client.rs",
     "        return Ok(Stream::WebRTC(\n            webrtc::WebRTCStream::new(&target.to_string(), false, ms_timeout).await?,\n        ));",
-    "        anyhow::bail!(\"WebRTC endpoints are disabled by CatDesk policy\");"
+    "        anyhow::bail!(\"WebRTC endpoints are disabled\");"
   ],
   [
     "src/webrtc.rs",
@@ -79,6 +79,13 @@ def main():
         if text.count(new) == 1 and old not in text:
             files[file] = text
             continue
+        # Upgrade the previous exact generated WebRTC wording on a reused
+        # build tree without loosening the pinned-source check.
+        if path == "src/socket_client.rs" and "WebRTC endpoints are disabled" in new:
+            legacy = new.replace("WebRTC endpoints are disabled", "WebRTC endpoints are disabled by CatDesk policy")
+            if not args.check and text.count(legacy) == 1 and old not in text and new not in text:
+                files[file] = text.replace(legacy, new, 1)
+                continue
         if args.check or text.count(old) != 1:
             raise SystemExit(f"CatDesk network policy: unexpected source: {path}")
         files[file] = text.replace(old, new, 1)
