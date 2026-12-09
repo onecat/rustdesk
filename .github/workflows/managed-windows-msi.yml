@@ -90,6 +90,14 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Apply and verify pinned managed network policy
+        shell: pwsh
+        run: |
+          python ./scripts/managed_network_policy.py
+          if ($LASTEXITCODE -ne 0) { throw "Network policy patch failed" }
+          python ./scripts/managed_network_policy.py --check
+          if ($LASTEXITCODE -ne 0) { throw "Network policy verification failed" }
+
       - name: Validate Managed CI helper syntax
         shell: pwsh
         run: |
