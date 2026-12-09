@@ -12,6 +12,15 @@ pub(crate) struct Response {
 const API_HOST: &str = "rustdesk-api.catmak.name";
 const MAX_RETRY_AFTER: u64 = 900;
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+const SOFTWARE_ACK: &str = "SOFTWARE_UPDATED";
+
+fn response_limit(url: &str) -> usize {
+    if url.ends_with("/api/inventory/software") {
+        SOFTWARE_ACK.len()
+    } else {
+        MAX_RESPONSE_BYTES
+    }
+}
 const PATHS: &[&str] = &[
     "/api/heartbeat", "/api/sysinfo", "/api/sysinfo_ver",
     "/api/audit/conn", "/api/audit/file", "/api/audit/alarm",
@@ -192,18 +201,32 @@ mod windows {
         if !(200..300).contains(&status) {
             return Ok(Response { status, body: String::new(), retry_after: after });
         }
-        if response.content_length().map_or(false, |n| n > MAX_RESPONSE_BYTES as u64) {
+        let limit = response_limit(&url);
+        let software = limit == SOFTWARE_ACK.len();
+        if response.content_length().map_or(false, |n| n > limit as u64) {
+            // A software success body must be exactly the short ACK.
+            // Return an invalid ACK to use the existing one-hour retry.
+            if software {
+                return Ok(Response { status, body: String::new(), retry_after: after });
+            }
             bail!("Managed API response too large");
         }
         let mut data = Vec::new();
         while let Some(chunk) = response.chunk().await
             .map_err(|_| hbb_common::anyhow::anyhow!("Managed API response read failed"))? {
-            if data.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            if data.len().saturating_add(chunk.len()) > limit {
+                if software {
+                    return Ok(Response { status, body: String::new(), retry_after: after });
+                }
                 bail!("Managed API response too large");
             }
             data.extend_from_slice(&chunk);
         }
-        let body = String::from_utf8(data).map_err(|_| hbb_common::anyhow::anyhow!("Invalid API response encoding"))?;
+        let body = match String::from_utf8(data) {
+            Ok(body) => body,
+            Err(_) if software => String::new(),
+            Err(_) => bail!("Invalid API response encoding"),
+        };
         if body.contains(token) {
             bail!("Managed API response contains credential");
         }
@@ -278,6 +301,13 @@ mod tests {
             "https://rustdesk-api.catmak.name/api/x/../heartbeat",
         ] { assert!(!allowed_url(url), "unexpected accepted destination"); }
     }
+    #[test]
+    fn software_ack_has_small_independent_response_limit() {
+        assert_eq!(response_limit("https://rustdesk-api.catmak.name/api/inventory/software"), SOFTWARE_ACK.len());
+        assert_eq!(response_limit("https://rustdesk-api.catmak.name/api/heartbeat"), MAX_RESPONSE_BYTES);
+        assert_eq!(response_limit("https://rustdesk-api.catmak.name/api/audit/conn"), MAX_RESPONSE_BYTES);
+    }
+
     #[test]
     fn cooldown_is_bounded_and_has_one_jitter() {
         let j = Duration::from_secs(10);
