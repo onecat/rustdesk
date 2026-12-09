@@ -24,7 +24,9 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     with WidgetsBindingObserver, WindowListener {
   Timer? _systemTimer;
   Timer? _visibleRefreshTimer;
-  bool _dashboardRefreshBusy = false;
+  int _visibleRefreshGeneration = 0;
+  bool _systemRefreshBusy = false;
+  bool _ipRefreshBusy = false;
   Timer? _adminLockTimer;
   Timer? _securityTimer;
 
@@ -54,7 +56,9 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
   int _diskTotalBytes = 0;
   int _diskAvailableBytes = 0;
   int _uptimeSeconds = 0;
-  DateTime _lastDiskRefresh = DateTime.fromMillisecondsSinceEpoch(0);
+  final Stopwatch _refreshClock = Stopwatch()..start();
+  Duration? _lastDiskRefresh;
+  Duration? _lastDiskAttempt;
 
   @override
   void initState() {
@@ -113,6 +117,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     WidgetsBinding.instance.removeObserver(this);
     gFFI.serverModel.removeListener(_onServerModelChanged);
     _systemTimer?.cancel();
+    _visibleRefreshGeneration++;
     _visibleRefreshTimer?.cancel();
     managedMainWindowShown.removeListener(_scheduleVisibleRefresh);
     _adminLockTimer?.cancel();
@@ -155,13 +160,17 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
   // covers a native visibility transition; no additional periodic timer.
   void _scheduleVisibleRefresh() {
     if (!mounted) return;
+    final generation = ++_visibleRefreshGeneration;
     _visibleRefreshTimer?.cancel();
     _visibleRefreshTimer = Timer(const Duration(milliseconds: 100), () async {
-      if (!mounted) return;
-      if (!await _shouldRefresh()) {
-        if (!mounted) return;
+      if (!mounted || generation != _visibleRefreshGeneration) return;
+      final visible = await _shouldRefresh();
+      if (!mounted || generation != _visibleRefreshGeneration) return;
+      if (!visible) {
         _visibleRefreshTimer = Timer(const Duration(milliseconds: 250), () {
-          unawaited(_refreshDashboard());
+          if (mounted && generation == _visibleRefreshGeneration) {
+            unawaited(_refreshDashboard());
+          }
         });
         return;
       }
@@ -170,14 +179,10 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
   }
 
   Future<void> _refreshDashboard() async {
-    if (!mounted || _dashboardRefreshBusy) return;
-    _dashboardRefreshBusy = true;
-    try {
-      if (!await _shouldRefresh() || !mounted) return;
-      await Future.wait([_refreshIp(), _refreshSystemInfo(), _refreshRuntime()]);
-    } finally {
-      _dashboardRefreshBusy = false;
-    }
+    if (!mounted || !await _shouldRefresh() || !mounted) return;
+    // Independent busy guards: a slow runtime/IPC query must not prevent
+    // the next system or IP refresh. No new periodic timers.
+    await Future.wait([_refreshIp(), _refreshSystemInfo(), _refreshRuntime()]);
   }
 
   void _recordAdminActivity() {
@@ -249,8 +254,10 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
   }
 
   Future<void> _refreshIp() async {
-    if (!mounted || !await _shouldRefresh()) return;
+    if (!mounted || _ipRefreshBusy) return;
+    _ipRefreshBusy = true;
     try {
+      if (!await _shouldRefresh() || !mounted) return;
       final interfaces = await NetworkInterface.list(
         type: InternetAddressType.IPv4,
         includeLoopback: false,
@@ -278,14 +285,23 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
       }
     } catch (e) {
       debugPrint('Failed to enumerate Cat dashboard IPv4: ' + e.toString());
+    } finally {
+      _ipRefreshBusy = false;
     }
   }
 
   Future<void> _refreshSystemInfo() async {
-    if (!mounted || !await _shouldRefresh()) return;
+    if (!mounted || _systemRefreshBusy) return;
+    _systemRefreshBusy = true;
     try {
+      if (!await _shouldRefresh() || !mounted) return;
+      final now = _refreshClock.elapsed;
       final refreshDisk =
-          DateTime.now().difference(_lastDiskRefresh) >= const Duration(seconds: 60);
+          (_lastDiskRefresh == null ||
+              now - _lastDiskRefresh! >= const Duration(seconds: 60)) &&
+          (_lastDiskAttempt == null ||
+              now - _lastDiskAttempt! >= const Duration(seconds: 60));
+      if (refreshDisk) _lastDiskAttempt = now;
       final raw = await bind.mainGetCommon(
         key: refreshDisk
             ? 'managed-system-info-with-disk'
@@ -305,17 +321,22 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
             (decoded['memory_used'] as num?)?.toInt() ?? _memoryUsedBytes;
         _uptimeSeconds =
             (decoded['uptime'] as num?)?.toInt() ?? _uptimeSeconds;
-        final diskTotal = (decoded['disk_total'] as num?)?.toInt() ?? 0;
-        final diskAvailable = (decoded['disk_available'] as num?)?.toInt() ?? 0;
-        if (diskTotal > 0 && diskAvailable >= 0 && diskAvailable <= diskTotal) {
+        final diskTotal = (decoded['disk_total'] as num?)?.toInt();
+        final diskAvailable = (decoded['disk_available'] as num?)?.toInt();
+        if (diskTotal != null && diskAvailable != null &&
+            diskTotal > 0 && diskAvailable >= 0 && diskAvailable <= diskTotal) {
           _diskTotalBytes = diskTotal;
           _diskAvailableBytes = diskAvailable;
-          // A normal 10s cache read must not postpone the actual disk scan.
-          if (refreshDisk) _lastDiskRefresh = DateTime.now();
+          // The native reply identifies a genuinely successful fresh read.
+          if (refreshDisk && decoded['disk_refreshed'] == true) {
+            _lastDiskRefresh = _refreshClock.elapsed;
+          }
         }
       });
     } catch (e) {
       debugPrint('Failed to refresh Cat dashboard system info: ' + e.toString());
+    } finally {
+      _systemRefreshBusy = false;
     }
   }
 
