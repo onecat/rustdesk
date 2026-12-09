@@ -149,7 +149,7 @@ fn changes(config: &UserDefaultConfig, options: &BTreeMap<String, String>) -> BT
         .map(|(key, value)| (key.clone(), value.clone())).collect()
 }
 
-fn apply_at(path: &Path, request: &SetRequest, cancelled: &AtomicBool) -> Value {
+fn apply_at(path: &Path, request: &SetRequest, still_allowed: impl Fn() -> bool) -> Value {
     let id = &request.id;
     let Ok(_lock) = DISPLAY_CONFIG_LOCK.lock() else {
         return failure(id, "save_failed", None, None);
@@ -160,7 +160,7 @@ fn apply_at(path: &Path, request: &SetRequest, cancelled: &AtomicBool) -> Value 
     {
         return failure(id, "locked_option", Some(key), None);
     }
-    if cancelled.load(Ordering::Acquire) {
+    if !still_allowed() {
         return failure(id, "permission_denied", None, None);
     }
     let Ok((mut raw, before)) = read_display(path) else {
@@ -184,7 +184,10 @@ fn apply_at(path: &Path, request: &SetRequest, cancelled: &AtomicBool) -> Value 
             }
         }
         drop(defaults);
-        if cancelled.load(Ordering::Acquire) {
+        if toml::to_string_pretty(&raw).map_or(true, |s| s.len() as u64 > MAX_PREFS_FILE) {
+            return failure(id, "save_failed", None, None);
+        }
+        if !still_allowed() {
             return failure(id, "permission_denied", None, None);
         }
         // Use the existing configuration writer and one batch write, preserving
@@ -197,6 +200,9 @@ fn apply_at(path: &Path, request: &SetRequest, cancelled: &AtomicBool) -> Value 
     }
     // Read disk again, not only the previous in-memory object. A persisted
     // default does not change per-peer overrides or already running sessions.
+    if !still_allowed() {
+        return failure(id, "permission_denied", None, None);
+    }
     let Ok((_, after)) = read_display(path) else {
         return failure(id, "verify_failed", None, None);
     };
@@ -220,13 +226,13 @@ fn snapshot(path: Option<&Path>) -> Value {
     }
     let user_available = prefs.is_some();
     out.insert("display_scope".to_owned(), json!(if user_available { "current_user_defaults" } else { "unavailable" }));
-    for (key, value) in [
-        ("tcp_punch_enabled", crate::get_tcp_punch_enabled()),
-        ("udp_punch_enabled", crate::get_udp_punch_enabled()),
-        ("ipv6_punch_enabled", crate::get_ipv6_punch_enabled()),
+    // These local options describe the current user, not SYSTEM's profile.
+    for (key, get) in [
+        ("tcp_punch_enabled", crate::get_tcp_punch_enabled as fn() -> bool),
+        ("udp_punch_enabled", crate::get_udp_punch_enabled),
+        ("ipv6_punch_enabled", crate::get_ipv6_punch_enabled),
     ] {
-        // These local options describe the current user, not SYSTEM's profile.
-        out.insert(key.to_owned(), if user_available { json!(value) } else { Value::Null });
+        out.insert(key.to_owned(), if user_available { json!(get()) } else { Value::Null });
     }
     let ws = config::use_ws();
     let disable_udp = crate::is_udp_disabled();
@@ -243,6 +249,18 @@ fn snapshot(path: Option<&Path>) -> Value {
     out.insert("managed_auto_update_enabled".to_owned(), json!(
         crate::managed_config::managed_updates_enabled() && crate::platform::is_installed()));
     Value::Object(out)
+}
+
+// Recheck on the worker itself, not just on the 15/3 second heartbeat.
+// This is best-effort cancellation before writing; an already completed write
+// is not rolled back, and an OS file call cannot be forcibly cancelled.
+fn current_identity(expected: &(String, String, String)) -> bool {
+    let api = crate::common::get_api_server(
+        Config::get_option("api-server"), Config::get_option("custom-rendezvous-server"));
+    !api.is_empty() && format!("{api}/api/heartbeat") == expected.0
+        && Config::get_id() == expected.1
+        && crate::encode64(hbb_common::get_uuid()) == expected.2
+        && !config::option2bool("stop-service", &Config::get_option("stop-service"))
 }
 
 #[derive(Default)]
@@ -285,8 +303,14 @@ impl ClientConfigState {
         }
     }
 
+    pub(crate) fn observe_device(&mut self, url: &str, id: &str) {
+        if self.identity.as_ref().is_some_and(|(u, i, _)| u != url || i != id) {
+            self.reset();
+        }
+    }
+
     pub(crate) fn has_activity(&self, rsp: &HashMap<&str, Value>) -> bool {
-        self.snapshot.is_some() || self.result.is_some() ||
+        self.worker.is_some() || self.snapshot.is_some() || self.result.is_some() ||
             ["get_config", "set_config", "config_ack"].iter().any(|key| rsp.contains_key(key))
     }
 
@@ -358,22 +382,33 @@ impl ClientConfigState {
         if request.is_none() && !read {
             return;
         }
+        let Some(expected) = self.identity.clone() else { return; };
         let id = request.as_ref().map(|r| r.id.clone());
         let cancelled = Arc::new(AtomicBool::new(false));
         let cancel = cancelled.clone();
         let handle = task::spawn_blocking(move || {
-            if cancel.load(Ordering::Acquire) {
+            let allowed = || {
+                if cancel.load(Ordering::Acquire) || !current_identity(&expected) {
+                    cancel.store(true, Ordering::Release);
+                    false
+                } else {
+                    true
+                }
+            };
+            if !allowed() {
                 return WorkOutput::default();
             }
             let path = user_path();
             let result = request.map(|request| {
                 match path.as_deref() {
-                    Some(path) => apply_at(path, &request, &cancel),
+                    Some(path) => apply_at(path, &request, &allowed),
                     None => failure(&request.id, "permission_denied", None, None),
                 }
             });
-            let snapshot = (read && !cancel.load(Ordering::Acquire))
-                .then(|| snapshot(path.as_deref()));
+            let snapshot = (read && allowed()).then(|| snapshot(path.as_deref()));
+            if !allowed() {
+                return WorkOutput::default();
+            }
             WorkOutput { result, snapshot }
         });
         self.worker = Some(Worker { handle, cancelled, id });
@@ -443,8 +478,7 @@ mod tests {
         let path = temp.0.join("test.toml");
         std::fs::write(&path, "[options]\nview_style = \"original\"\nscroll_style = \"scrollbar\"\nother = \"keep\"\n").unwrap();
         let Some(Ok(req)) = parse_set(&json!({"request_id":"a","options":{"view_style":"adaptive","scroll_style":"scrollauto"}})) else { panic!("parse"); };
-        let cancel = AtomicBool::new(false);
-        let result = apply_at(&path, &req, &cancel);
+        let result = apply_at(&path, &req, || true);
         assert_eq!(result["success"], true);
         assert_eq!(result["options"]["view_style"], "adaptive");
         assert_eq!(result["options"]["scroll_style"], "scrollauto");
@@ -452,18 +486,49 @@ mod tests {
         let (raw, cfg) = read_display(&path).unwrap();
         assert_eq!(raw["options"]["other"].as_str(), Some("keep"));
         assert!(changes(&cfg, &req.options).is_empty());
-        assert_eq!(apply_at(&path, &req, &cancel)["success"], true);
+        assert_eq!(apply_at(&path, &req, || true)["success"], true);
         assert_eq!(std::fs::read(&path).unwrap(), first);
         std::fs::write(&path, "invalid TOML [").unwrap();
-        assert_eq!(apply_at(&path, &req, &cancel)["error"], "save_failed");
+        assert_eq!(apply_at(&path, &req, || true)["error"], "save_failed");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "invalid TOML [");
+        std::fs::write(&path, "[options]\nview_style = 123\n").unwrap();
+        assert_eq!(apply_at(&path, &req, || true)["error"], "save_failed");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[options]\nview_style = 123\n");
+        std::fs::write(&path, "x".repeat(MAX_PREFS_FILE as usize + 1)).unwrap();
+        assert_eq!(apply_at(&path, &req, || true)["error"], "save_failed");
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), MAX_PREFS_FILE + 1);
+    }
+
+    #[test]
+    fn pending_failure_is_retransmitted_and_identity_change_clears_it() {
+        let mut state = ClientConfigState::default();
+        state.observe_identity("url", "a", "uuid");
+        state.on_response(&mut HashMap::from([
+            ("set_config", json!({"request_id":"a","options":{"view_style":false}})),
+        ]));
+        let mut hb = json!({});
+        state.append(&mut hb);
+        assert_eq!(hb["config_result"]["error"], "invalid_value");
+        let original = hb["config_result"].clone();
+        // Backend retry or premature next request cannot replace pending result.
+        state.on_response(&mut HashMap::from([
+            ("set_config", json!({"request_id":"b","options":{"view_style":"adaptive"}})),
+        ]));
+        let mut retry = json!({});
+        state.append(&mut retry);
+        assert_eq!(retry["config_result"], original);
+        state.observe_device("url", "different");
+        let mut hb = json!({});
+        state.append(&mut hb);
+        assert_eq!(hb, json!({}));
+        assert!(state.identity.is_none());
     }
 
     #[test]
     fn canceled_work_never_writes() {
         let path = std::env::temp_dir().join(format!("catdesk-cancel-test-{}.toml", hbb_common::uuid::Uuid::new_v4()));
         let Some(Ok(req)) = parse_set(&json!({"request_id":"a","options":{"view_style":"adaptive"}})) else { panic!("parse"); };
-        assert_eq!(apply_at(&path, &req, &AtomicBool::new(true))["error"], "permission_denied");
+        assert_eq!(apply_at(&path, &req, || false)["error"], "permission_denied");
         assert!(!path.exists());
     }
 }

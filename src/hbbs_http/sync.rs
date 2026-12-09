@@ -106,6 +106,8 @@ async fn start_hbbs_sync_async() {
             _ = interval.tick() => {
                 let url = heartbeat_url();
                 let id = Config::get_id();
+                #[cfg(target_os = "windows")]
+                client_config.observe_device(&url, &id);
                 if url.is_empty() {
                     #[cfg(target_os = "windows")]
                     {
@@ -401,6 +403,8 @@ const BLOCKED_CONFIG_OPTIONS: &[&str] = &[
     keys::OPTION_VIEW_STYLE,
     keys::OPTION_SCROLL_STYLE,
     keys::OPTION_IMAGE_QUALITY,
+    keys::OPTION_ALLOW_AUTO_UPDATE,
+    keys::OPTION_LANGUAGE,
     // Authentication and credentials.
     "2fa",
     "bot",
@@ -657,6 +661,8 @@ mod strategy_tests {
                 "view_style",
                 "scroll_style",
                 "image_quality",
+                keys::OPTION_ALLOW_AUTO_UPDATE,
+                keys::OPTION_LANGUAGE,
                 "2fa",
                 "bot",
                 "preset-address-book-password",
