@@ -1,0 +1,76 @@
+# CatDesk API V1.3 — 软件资产及采集时效性（R12 候选）
+
+基线：R11 API V1.2；R12 / Build 1027。Stable 仍为 R10。仅扩展客户端，不包含生产后端实现。
+
+## 1. 软件采集范围与周期
+- 首次：同步循环启动约 60 秒后（认证冷却、停用服务等可能延后），后续正常或部分成功采集完成后 24 小时。
+- 无可用结果、线程启动失败或异常退出：1 小时后重试；保留旧快照及原采集时间。
+- **后台不允许触发提前重新采集**。删除原提议的 10 分钟主动采集间隔。后台只能请求重发缓存，成功重发/上传之间至少 24 小时；未确认或内容/设备身份变化的上报仍按独立规则处理。
+- 只读 HKLM 64/32 位 Uninstall 视图及 HKU 已加载普通用户的 Uninstall 共享视图。SYSTEM 不把自身 HKCU 当作登录用户。未加载配置文件、Store/MSIX、便携软件、没有注册表记录的软件不在覆盖范围。用户 SID 不上报；用户安装路径可能含用户名，后台应限制访问和日志。
+- 不运行 PowerShell/CMD/WMIC、Win32_Product，不加载离线注册表、不模拟用户、不扫描磁盘、不读取许可证/产品密钥、不执行卸载命令。
+- 每条记录：name（必有）、version、publisher、install_date（YYYY-MM-DD，登记的安装/维护日期）、install_location（原注册表值，不展开环境变量）、estimated_size_kib（登记值）、registry_view（64-bit/32-bit/shared）、scope（machine/user）、product_code（WindowsInstaller=1 且子键为有效非零 GUID 时；并非许可证密钥）。缺失可选字段 null。完全相同的记录去重，按结构稳定排序；不同视图、范围或版本的记录不盲目合并。
+- 最多 2048 条、8192 软件子键、64 个加载用户 hive；单注册表值读取最多 4096 字节，字符串另有限长；扫描软预算 30 秒（系统调用不能强制取消）；请求 JSON 不超过 1 MiB。超限/部分失败明确标记不完整，不视为卸载。
+- 单采集 worker，最多一个在途软件上传；复用现有异步运行时，无新增常驻轮询或数据库。采集快照仅保存在内存，重启重新采集。
+
+## 2. 独立接口
+POST /api/inventory/software
+Authorization: Bearer <原有 CATDESK_API_TOKEN>
+Content-Type: application/json
+
+严格 HTTPS、固定原域名/443、七条精确路径白名单、证书校验、拒绝重定向和匿名回退。软件 429 使用独立冷却，不暂停心跳；401/403 继续共享认证冷却。
+
+示例（hash 为示意）：
+```json
+{
+  "schema": 1,
+  "id": "123456789",
+  "uuid": "<原设备 UUID>",
+  "managed_version": "1.5.3-R12",
+  "managed_build": 1027,
+  "collected_at": 1796782860,
+  "hash": "<64位SHA-256十六进制>",
+  "inventory": {
+    "complete": true,
+    "coverage": {
+      "machine_64": true,
+      "machine_32": true,
+      "loaded_users_complete": true,
+      "loaded_user_hives": 1,
+      "all_user_profiles": false,
+      "limited": false
+    },
+    "items": [
+      {
+        "name": "Example Software",
+        "version": "1.2.3",
+        "publisher": "Example",
+        "install_date": "2026-12-01",
+        "install_location": null,
+        "estimated_size_kib": 102400,
+        "registry_view": "64-bit",
+        "scope": "machine",
+        "product_code": null
+      }
+    ]
+  }
+}
+```
+
+hash = 客户端稳定序列化 inventory 对象的 SHA-256；不包含采集时间、设备 ID、版本或上报时间。服务端可按设备与 hash 幂等存储，不依赖跨语言重新序列化的字节一致性。仅内容/覆盖状态变化、首次采集、设备身份/地址变化、缓存未确认或符合间隔的缓存重发触发完整上传。HTTP 2xx 且正文严格为 SOFTWARE_UPDATED 才确认；其他结果保持待上传，正常失败至少 120 秒重试，400/404/405/413/422 或无效成功确认至少 1 小时重试，尊重 Retry-After。不会因上传失败重新扫描。后台响应 heartbeat 可含 {"software_inventory":true} 请求缓存重发，不绕过 24 小时采集计划。服务器必须先支持此接口，否则客户端退避且软件清单不可用。
+
+## 3. 硬件与软件时效性
+原 heartbeat 频率 15s/3s 不变，增加小型状态对象 asset_inventory_status 和 software_inventory_status，不含完整清单。
+asset_inventory_status 包含 hardware 和 dynamic；sysinfo 的 asset_inventory 增加 hardware_status/dynamic_status 对应各自快照。原 schema=1、hardware/dynamic 保留。
+各组状态：collected_at（最新快照完成时 Unix 秒/null）、last_attempt_at（最近完成尝试时间/null）、last_success_at（最近完整采集时间/null）、complete（最新快照完整性 bool/null）、status（not_collected/complete/partial/failed）、collecting（bool）。software_inventory_status 另有 hash（string/null）。
+采集时间变化不触发全量上报；服务端即使收到相同清单 hash，也可从心跳更新观察时间。采集失败不能改写旧快照的 collected_at。心跳状态仅用于时效性和健康状态，不得视为已收到对应清单；服务器可根据 hash 检测未确认的软件快照。后端分开保存实际采集时间、接收时间、完整性和最后已知数据。部分结果及用户 hive 加载变化不构成卸载证据；仅在相同可验证覆盖范围完整时比较机器级记录，用户记录不得仅凭缺失自动标为卸载。客户端时间可能不准确，不能用于认证。
+
+## 4. 首页修复
+UI-01：窗口实际 show/focus/restore/resume 后合并刷新，保留上次数据显示；10 秒周期不变，隐藏时跳过；无额外周期采集线程。
+UI-02：仅实际请求刷新磁盘且数据有效时更新 60 秒缓存时间，普通缓存读取不推迟刷新。
+以上不改变后台遥测和资产调度。
+
+## 5. 验收
+- Windows 10/11/Server、SYSTEM/便携模式、32/64 位软件、已加载与未加载用户 hive、缺失或异常字段、重复/超限及权限拒绝。
+- 首次约 60 秒、24 小时正常与部分采集、失败 1 小时、后台连续请求不提前扫描、重传不扫描、清单相同/变化、设备 ID 变化、严格确认、404/429/401/403。
+- 验证时间戳只更新状态而不触发完整上传；失败保留旧时间；后台按相同覆盖范围处理删除。
+- Windows CI 执行 R9-R12 五组测试，Flutter analyze，MSI 打包。托盘恢复、连续可见磁盘实际 60 秒、资源占用与 Defender/企业 EDR 仍需实机测试；不关闭防护、不提交带凭证的 MSI 至公开扫描服务。
