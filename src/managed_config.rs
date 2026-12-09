@@ -10,6 +10,8 @@ use hbb_common::sysinfo::Disks;
 
 pub(crate) const MANAGED_VERSION: &str = "1.5.3-R12";
 pub(crate) const MANAGED_BUILD: u64 = 1027;
+// Existing public server key, shared by configuration and socket authentication.
+pub(crate) const MANAGED_SERVER_PUBLIC_KEY: &str = "LmNVkrH1xApjMUUdBggKBz9NCieG+jBS8te9pmrdZcQ=";
 pub(crate) const MANAGED_UPDATE_MANIFEST_BASE: &str =
     "https://github.com/onecat/rustdesk/releases/download/managed-update";
 pub(crate) const MANAGED_GITHUB_FALLBACK_PREFIX: &str = "https://gh.catmak.name/";
@@ -670,7 +672,7 @@ pub(crate) fn apply() {
             ),
             (
                 keys::OPTION_KEY,
-                "LmNVkrH1xApjMUUdBggKBz9NCieG+jBS8te9pmrdZcQ=",
+                MANAGED_SERVER_PUBLIC_KEY,
             ),
             (keys::OPTION_ALLOW_AUTO_UPDATE, "N"),
             (keys::OPTION_ENABLE_LAN_DISCOVERY, "Y"),
