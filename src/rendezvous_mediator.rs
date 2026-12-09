@@ -1107,8 +1107,8 @@ impl RendezvousMediator {
         // The controller's force_relay alone does not say whether ICE must be Relay-only; its
         // offer envelope does. `ice_policy: "all"` means the relay was forced by the transport
         // (ws), so answer with full ICE and let a direct pair form.
-        let webrtc_relay_only =
-            ph.force_relay && !WebRTCStream::endpoint_declares_all_ice(&ph.webrtc_sdp_offer);
+        let webrtc_relay_only = !crate::managed_config::server_settings_locked()
+            && ph.force_relay && !WebRTCStream::endpoint_declares_all_ice(&ph.webrtc_sdp_offer);
         // Unlike a user preference, the managed policy is fixed in every process.
         // Refuse inbound WebRTC offers as well as outgoing offers.
         let webrtc_viable = !crate::managed_config::server_settings_locked()
@@ -1136,7 +1136,12 @@ impl RendezvousMediator {
         // let ordinary relay traffic use the pool up. The v6 punch is not relayed with them - a
         // symmetric NAT on v4 says nothing about v6 - and its place is taken after the v4 one,
         // or it could be the last and leave the punch the peer counts on with none.
-        let relay_v4 = ph.nat_type.enum_value() == Ok(NatType::SYMMETRIC)
+        // An old controller offering only WebRTC cannot receive a managed
+        // answer. Negotiate a normal private relay instead of silently
+        // returning an empty ICE answer with no TCP punch.
+        let relay_v4 = (crate::managed_config::server_settings_locked()
+            && !ph.webrtc_sdp_offer.is_empty() && ph.udp_port <= 0)
+            || ph.nat_type.enum_value() == Ok(NatType::SYMMETRIC)
             || Config::get_nat_type() == NatType::SYMMETRIC as i32
             || relay
             || (config::is_disable_tcp_listen() && ph.udp_port <= 0);
@@ -1383,7 +1388,9 @@ impl RendezvousMediator {
 
     fn check_relay_request(&self, rr: &RequestRelay, now: Instant) -> ResultType<()> {
         crate::common::check_relay_uuid(&rr.uuid)?;
-        crate::managed_config::check_managed_relay(&check_port(&rr.relay_server, config::RELAY_PORT))?;
+        if crate::managed_config::server_settings_locked() {
+            return crate::managed_config::check_managed_relay(&check_port(&rr.relay_server, config::RELAY_PORT));
+        }
         if !is_reported_relay(&rr.relay_server, now)
             && check_port(&rr.relay_server, config::RELAY_PORT)
                 != check_port(self.get_relay_server(String::new()), config::RELAY_PORT)
