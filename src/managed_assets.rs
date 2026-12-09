@@ -57,7 +57,12 @@ struct Collector {
     last_started: Option<Instant>,
     next_due: Option<Instant>,
     retry_at: Option<Instant>,
-    running: Option<JoinHandle<Snapshot>>,
+    running: Option<JoinHandle<(Snapshot, i64)>>,
+    collected_at: Option<i64>,
+    last_attempt_at: Option<i64>,
+    last_success_at: Option<i64>,
+    complete: Option<bool>,
+    attempt_status: Option<&'static str>,
 }
 
 fn due(last: Option<Instant>, now: Instant, interval: Duration) -> bool {
@@ -82,15 +87,28 @@ impl Collector {
 
     fn record_result(&mut self, now: Instant, result: Option<Snapshot>,
         interval: Duration, retry: Duration) -> bool {
+        self.record_result_at(now, result, chrono::Utc::now().timestamp(), interval, retry)
+    }
+
+    fn record_result_at(&mut self, now: Instant, result: Option<Snapshot>,
+        collected_at: i64, interval: Duration, retry: Duration) -> bool {
+        self.last_attempt_at = Some(collected_at);
         let (changed, complete) = match result {
             Some((value, complete)) => {
                 let value = bounded_section(value);
                 let complete = complete && !value.is_null();
+                self.collected_at = Some(collected_at);
+                self.complete = Some(complete);
+                self.attempt_status = Some(if complete { "complete" } else { "partial" });
+                if complete { self.last_success_at = Some(collected_at); }
                 // Explicit null means unknown, not deletion; retain prior
                 // server-side values per API contract. No fabricated freshness.
                 (replace_if_changed(&mut self.snapshot, value), complete)
             }
-            None => (false, false), // A worker failure is not a new observation.
+            None => {
+                self.attempt_status = Some("failed");
+                (false, false)
+            } // A worker failure is not a new observation.
         };
         self.next_due = Some(now + if complete { interval } else { retry });
         self.retry_at = if complete { None } else { Some(now + retry) };
@@ -103,18 +121,21 @@ impl Collector {
         if self.running.as_ref().map_or(false, |worker| worker.is_finished()) {
             if let Some(worker) = self.running.take() {
                 let result = match worker.join() {
-                    Ok(value) => Some(value),
+                    Ok((value, timestamp)) => (Some(value), timestamp),
                     Err(_) => {
                         log::warn!("CatDesk asset worker failed");
-                        None
+                        (None, chrono::Utc::now().timestamp())
                     }
                 };
-                changed = self.record_result(now, result, interval, retry);
+                changed = self.record_result_at(now, result.0, result.1, interval, retry);
             }
         }
         if self.can_start(now, force) {
             self.last_started = Some(now);
-            match std::thread::Builder::new().name(name.to_owned()).spawn(collect) {
+            match std::thread::Builder::new().name(name.to_owned()).spawn(move || {
+                let result = collect();
+                (result, chrono::Utc::now().timestamp())
+            }) {
                 Ok(worker) => self.running = Some(worker),
                 Err(_) => {
                     log::warn!("CatDesk asset worker could not start");
@@ -123,6 +144,17 @@ impl Collector {
             }
         }
         changed
+    }
+
+    fn status(&self) -> Value {
+        json!({
+            "collected_at": self.collected_at,
+            "last_attempt_at": self.last_attempt_at,
+            "last_success_at": self.last_success_at,
+            "complete": self.complete,
+            "status": self.attempt_status.unwrap_or("not_collected"),
+            "collecting": self.running.is_some(),
+        })
     }
 }
 
@@ -155,7 +187,13 @@ impl AssetInventory {
             "schema": 1,
             "hardware": self.hardware.snapshot.as_ref(),
             "dynamic": self.dynamic.snapshot.as_ref(),
+            "hardware_status": self.hardware.status(),
+            "dynamic_status": self.dynamic.status(),
         }));
+    }
+
+    pub(crate) fn status(&self) -> Value {
+        json!({"hardware": self.hardware.status(), "dynamic": self.dynamic.status()})
     }
 
     pub(crate) fn uploaded(&mut self) {
@@ -748,6 +786,19 @@ mod tests {
         // Do not print actual device information in CI logs.
         assert!(rows.iter().any(|r| r["name"].as_str().is_some()),
             "local WMI returned no operating system caption");
+    }
+
+    #[test]
+    fn freshness_changes_do_not_trigger_full_upload() {
+        let now = Instant::now();
+        let mut state = Collector::default();
+        assert!(state.record_result_at(now, Some((json!({"model":"A"}), true)), 100, STATIC_INTERVAL, FAILED_STATIC_INTERVAL));
+        assert!(!state.record_result_at(now, Some((json!({"model":"A"}), true)), 200, STATIC_INTERVAL, FAILED_STATIC_INTERVAL));
+        assert_eq!(state.status()["collected_at"], 200);
+        assert!(!state.record_result_at(now, None, 300, STATIC_INTERVAL, FAILED_STATIC_INTERVAL));
+        assert_eq!(state.status()["last_success_at"], 200);
+        assert_eq!(state.status()["collected_at"], 200);
+        assert_eq!(state.status()["status"], "failed");
     }
 
     #[test]
