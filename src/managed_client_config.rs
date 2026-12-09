@@ -8,8 +8,8 @@ use hbb_common::{
 use serde_json::{json, Map, Value};
 use std::{
     collections::{BTreeMap, HashMap},
-    fs::File,
-    io::{ErrorKind, Read},
+    fs::{self, File, OpenOptions},
+    io::{self, ErrorKind, Read, Write},
     path::{Path, PathBuf},
     sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
 };
@@ -114,6 +114,10 @@ fn read_display(path: &Path) -> Result<(toml::Value, UserDefaultConfig), ReadErr
     let mut text = String::new();
     match File::open(path) {
         Ok(file) => {
+            let metadata = file.metadata().map_err(|_| ())?;
+            if !metadata.is_file() || metadata.len() > MAX_PREFS_FILE {
+                return Err(());
+            }
             file.take(MAX_PREFS_FILE + 1).read_to_string(&mut text).map_err(|_| ())?;
             if text.len() as u64 > MAX_PREFS_FILE {
                 return Err(());
@@ -149,6 +153,39 @@ fn changes(config: &UserDefaultConfig, options: &BTreeMap<String, String>) -> BT
         .map(|(key, value)| (key.clone(), value.clone())).collect()
 }
 
+// Use the bytes checked against MAX_PREFS_FILE, rather than serializing
+// with a different TOML version in confy. Like the existing config writer,
+// replace using a same-directory temporary file; always clean up our own
+// temporary file on failure, including cancellation and a failed rename.
+fn write_display(path: &Path, bytes: &[u8], still_allowed: impl Fn() -> bool) -> io::Result<()> {
+    if bytes.len() as u64 > MAX_PREFS_FILE {
+        return Err(io::Error::new(ErrorKind::InvalidData, "display configuration too large"));
+    }
+    let parent = path.parent().ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "missing parent"))?;
+    fs::create_dir_all(parent)?;
+    let temp = parent.join(format!(".catdesk-config-{}.tmp", hbb_common::uuid::Uuid::new_v4()));
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&temp)?;
+    // Construct the cleanup guard only after create_new succeeds. A path
+    // collision must not remove another writer's file.
+    struct Cleanup(Option<PathBuf>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Some(path) = &self.0 { let _ = fs::remove_file(path); }
+        }
+    }
+    let mut cleanup = Cleanup(Some(temp));
+    let written = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    written?;
+    if !still_allowed() {
+        return Err(io::Error::new(ErrorKind::Interrupted, "configuration change cancelled"));
+    }
+    fs::rename(cleanup.0.as_ref().ok_or_else(|| io::Error::new(ErrorKind::Other, "missing temporary file"))?, path)?;
+    // Disarm after rename; the old name is no longer owned by us.
+    cleanup.0 = None;
+    Ok(())
+}
+
 fn apply_at(path: &Path, request: &SetRequest, still_allowed: impl Fn() -> bool) -> Value {
     let id = &request.id;
     let Ok(_lock) = DISPLAY_CONFIG_LOCK.lock() else {
@@ -168,6 +205,7 @@ fn apply_at(path: &Path, request: &SetRequest, still_allowed: impl Fn() -> bool)
     };
     let changed = changes(&before, &request.options);
     if !changed.is_empty() {
+        let original = raw.clone();
         let Some(table) = raw.as_table_mut() else {
             return failure(id, "save_failed", None, None);
         };
@@ -184,18 +222,32 @@ fn apply_at(path: &Path, request: &SetRequest, still_allowed: impl Fn() -> bool)
             }
         }
         drop(defaults);
-        if toml::to_string_pretty(&raw).map_or(true, |s| s.len() as u64 > MAX_PREFS_FILE) {
+        let Ok(encoded) = toml::to_string_pretty(&raw) else {
+            return failure(id, "save_failed", None, None);
+        };
+        if encoded.len() as u64 > MAX_PREFS_FILE {
             return failure(id, "save_failed", None, None);
         }
+        // The same-process GUI is serialized by DISPLAY_CONFIG_LOCK. A
+        // separate process may also write preferences; detect a changed
+        // source immediately before replacement rather than knowingly
+        // overwriting its changes. This is not a cross-process CAS.
         if !still_allowed() {
             return failure(id, "permission_denied", None, None);
         }
-        // Use the existing configuration writer and one batch write, preserving
-        // other TOML fields. Unlike UserDefaultConfig::set, return I/O errors.
-        if config::store_path(path.to_path_buf(), &raw).is_err() {
+        let Ok((latest, latest_config)) = read_display(path) else {
+            return failure(id, "verify_failed", None, None);
+        };
+        if latest != original {
+            return failure(id, "verify_failed", None, Some(actual_options(&latest_config, request.options.keys())));
+        }
+        if let Err(err) = write_display(path, encoded.as_bytes(), || {
+            still_allowed() && read_display(path).map_or(false, |(latest, _)| latest == original)
+        }) {
             let actual = read_display(path).ok()
                 .map(|(_, v)| actual_options(&v, request.options.keys()));
-            return failure(id, "save_failed", None, actual);
+            let code = if err.kind() == ErrorKind::Interrupted { "verify_failed" } else { "save_failed" };
+            return failure(id, code, None, actual);
         }
     }
     // Read disk again, not only the previous in-memory object. A persisted
@@ -357,11 +409,16 @@ impl ClientConfigState {
                 self.last_ack = Some(ack.to_owned());
             }
         }
-        let get = rsp.remove("get_config").and_then(|v| v.as_bool()) == Some(true);
-        if !get {
-            // Absence of get_config in a valid response acknowledges a read.
-            self.snapshot = None;
-        }
+        let get = match rsp.remove("get_config") {
+            Some(Value::Bool(true)) => true,
+            None | Some(Value::Bool(false)) => {
+                // Absence or explicit false in a valid response acknowledges a read.
+                self.snapshot = None;
+                false
+            }
+            // Malformed control fields cannot acknowledge a previously sent result.
+            Some(_) => false,
+        };
         let set = rsp.remove("set_config");
         if self.worker.is_some() {
             return;
@@ -379,6 +436,11 @@ impl ClientConfigState {
             }
         }
         let read = get && (self.snapshot.is_none() || request.is_some());
+        if read && request.is_some() {
+            // A read accompanying a write must not retransmit an old snapshot
+            // while that write is still pending. Return the post-write values.
+            self.snapshot = None;
+        }
         if request.is_none() && !read {
             return;
         }
@@ -522,6 +584,38 @@ mod tests {
         state.append(&mut hb);
         assert_eq!(hb, json!({}));
         assert!(state.identity.is_none());
+    }
+
+    #[test]
+    fn malformed_read_flag_does_not_ack_snapshot() {
+        let mut state = ClientConfigState::default();
+        state.observe_identity("url", "id", "uuid");
+        state.snapshot = Some(json!({"view_style":"adaptive"}));
+        state.on_response(&mut HashMap::from([("get_config", json!("false"))]));
+        assert!(state.snapshot.is_some());
+        state.on_response(&mut HashMap::from([("get_config", json!(false))]));
+        assert!(state.snapshot.is_none());
+    }
+
+    #[test]
+    fn write_failure_and_cancel_clean_up_temporary_files() {
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let temp = Temp(std::env::temp_dir().join(format!("catdesk-write-test-{}", hbb_common::uuid::Uuid::new_v4())));
+        fs::create_dir(&temp.0).unwrap();
+        let target = temp.0.join("prefs.toml");
+        fs::write(&target, b"old").unwrap();
+        let error = write_display(&target, b"new", || false).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Interrupted);
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
+        fs::remove_file(&target).unwrap();
+        fs::create_dir(&target).unwrap();
+        assert!(write_display(&target, b"new", || true).is_err());
+        assert!(target.is_dir());
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
     }
 
     #[test]

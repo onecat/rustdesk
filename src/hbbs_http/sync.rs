@@ -337,19 +337,25 @@ async fn start_hbbs_sync_async() {
                                     SENDER.lock().unwrap().send(conns).ok();
                                 }
                         }
+                        let mut strategy_failed = false;
                         if let Some(strategy) = rsp.remove("strategy") {
                             if let Ok(strategy) = serde_json::from_value::<StrategyOptions>(strategy) {
                                 if let Err(error) = handle_config_options(strategy.config_options).await {
                                     hbb_common::throttled_log!(API_LOG_INTERVAL, error, "Strategy update rejected: {error}");
-                                    continue;
+                                    strategy_failed = true;
+                                } else {
+                                    log::info!("strategy updated");
                                 }
-                                log::info!("strategy updated");
                             }
                         }
-                        if let Some(rsp_modified_at) = rsp.remove("modified_at") {
-                            if let Ok(rsp_modified_at) = serde_json::from_value::<i64>(rsp_modified_at) {
-                                if rsp_modified_at != modified_at {
-                                    LocalConfig::set_option("strategy_timestamp".to_string(), rsp_modified_at.to_string());
+                        // Do not advance a failed legacy strategy, but do not
+                        // discard unrelated V1.4 acknowledgements or requests.
+                        if !strategy_failed {
+                            if let Some(rsp_modified_at) = rsp.remove("modified_at") {
+                                if let Ok(rsp_modified_at) = serde_json::from_value::<i64>(rsp_modified_at) {
+                                    if rsp_modified_at != modified_at {
+                                        LocalConfig::set_option("strategy_timestamp".to_string(), rsp_modified_at.to_string());
+                                    }
                                 }
                             }
                         }

@@ -7,7 +7,7 @@
 保持原 HTTPS443、精确八条路径、Bearer Token、15s/3s 心跳和其他接口不变。
 服务端心跳响应：{"get_config":true} 或 {"set_config":{"request_id":"10001","options":{"view_style":"adaptive","scroll_style":"scrollbar","image_quality":"balanced"}}}。
 请求 ID 1–64 ASCII 字母、数字、连字符或下划线；每次最多32项及8KiB（解析后紧凑编码）。只允许已登记的目标值，不支持切换、命令、脚本、任意 key。
-客户端下次可用心跳追加 client_config（当前实际可读取的设置）及 config_result（request_id、success、options 或 error/failed_option）。回执未确认则重发；服务端收到并持久化回执后返回 {"config_ack":"10001"}。服务端收到 client_config 后停止发送 get_config:true（有效 JSON 响应中缺省/false 即确认该读结果）；无任务时省略字段。每设备仅允许一个待处理修改，服务端持久化、授权、有效期、审计及幂等存储。重复结果不得重复记账。客户端最多一个按需阻塞 I/O worker（复用已有 Tokio runtime，无新定时器或外部请求），结果仅在内存；同设备上一次确认 ID 有界缓存。重启后按当前值比较，无跨重启 exactly-once 保证。
+客户端下次可用心跳追加 client_config（当前实际可读取的设置）及 config_result（request_id、success、options 或 error/failed_option）。回执未确认则重发；服务端收到并持久化回执后返回 {"config_ack":"10001"}。服务端收到 client_config 后停止发送 get_config:true（有效 JSON 响应中缺省/布尔 false 即确认该读结果；无效类型不确认）；无任务时省略字段。每设备仅允许一个待处理修改，服务端持久化、授权、有效期、审计及幂等存储。重复结果不得重复记账。客户端最多一个按需阻塞 I/O worker（复用已有 Tokio runtime，无新定时器或外部请求），结果仅在内存；同设备上一次确认 ID 有界缓存。重启后按当前值比较，无跨重启 exactly-once 保证。
 
 ## 首批字段及实际范围
 
@@ -18,7 +18,7 @@
 - tcp_punch_enabled、udp_punch_enabled、ipv6_punch_enabled：用户配置开关，不等于实际直连结果；用户不可用时 null。
 - disable_udp、use_websocket、id_registration_transport (udp/tcp/wss，配置推导，并非连接状态)、webrtc_enabled、id_server、relay_server、api_server（未登记时 null）、managed_auto_update_enabled（安装状态和定制更新开关推导）只读。
 - 仅非提升权限、非 SYSTEM 的便携主进程能读写本用户现有 _default.toml；安装版及非主进程显示字段 null、写入 permission_denied。不得使用 SYSTEM 路径或猜测用户目录冒充成功。安装版真实登录用户配置 IPC 适配、其他普通偏好和语言的作用域尚未实现，属于未完成验收项。
-- 批次先完整检查白名单和类型，再使用原配置存储函数单次写入并读回核验。保留其他 TOML 字段；损坏/超限文件不覆盖；相同值不写入。保存失败尝试返回实际值。只串行化便携主进程 GUI/远程操作，跨进程并发仍需进一步验证。
+- 批次先完整检查白名单和类型，再使用与现有配置存储一致的同目录临时文件及替换方式单次写入并读回核验。保留其他 TOML 字段；损坏/超限文件不覆盖；相同值不写入。保存失败尝试返回实际值。只串行化便携主进程 GUI/远程操作，跨进程并发仍需进一步验证。
 - 错误：invalid_request、unsupported_option、invalid_value、locked_option、permission_denied、save_failed、verify_failed。无可关联的合法 request_id 时忽略。
 - 旧 strategy 入口额外禁止本接口管理的显示键及网络传输开关，不把原有设备权限策略功能替换成显示配置；其既有广泛策略兼容性与完全统一白名单之间仍有待明确的设计冲突。新接口不使用该入口。
 - 共享 Token 不能证明设备身份；管理端需独立管理员权限和设备归属检查，只允许低风险配置。客户端不开放凭证、密码、访问权限、TLS 或任意设置。
@@ -33,3 +33,9 @@
 - 在 worker 执行前、配置写入前和返回结果前重新核对 ID/UUID/API/停止状态；每次现有同步 tick 检查 ID/URL，不新增轮询。取消只尽力阻止尚未发生的写入，不能原子撤回已经完成的写入。
 - 对预序列化体积再次限制，拒绝非法 TOML 或非字符串配置；补充旧策略禁止直接写语言及自动更新键、重复回执、错误格式和超限测试。
 - 继续保留第一批的阻塞项；未通过实机验收或确认 CI 测试执行，Review 不判定通过。
+
+## 第二轮限定范围 Review 修正
+
+- 旧 strategy 失败不推进 modified_at，但不再跳过独立的 V1.4 回执及请求；非法 get_config 类型不清除待上报快照。
+- 对同时读写任务丢弃旧快照，防止写入过程中发送旧值。配置文件写入使用已限制大小的同一序列化字节及同目录临时文件，失败时尽力清理，实际替换前再次检查身份与源配置，发现并发变化则拒绝；仍不是跨进程原子 CAS。新增失败清理、取消及非法读取标志测试。
+- 此次只修复现有三项配置管理的直接缺陷，不扩展配置白名单、安装版 IPC 或生产后端。编译和实机验证未完成。
