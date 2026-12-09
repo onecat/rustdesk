@@ -15,6 +15,7 @@ const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 const PATHS: &[&str] = &[
     "/api/heartbeat", "/api/sysinfo", "/api/sysinfo_ver",
     "/api/audit/conn", "/api/audit/file", "/api/audit/alarm",
+    "/api/inventory/software",
 ];
 
 fn allowed_url(value: &str) -> bool {
@@ -86,11 +87,14 @@ mod windows {
     static CONN_RATE_COOLDOWN: Cooldown = Mutex::new(None);
     static FILE_RATE_COOLDOWN: Cooldown = Mutex::new(None);
     static ALARM_RATE_COOLDOWN: Cooldown = Mutex::new(None);
+    static SOFTWARE_RATE_COOLDOWN: Cooldown = Mutex::new(None);
 
     fn rate_cooldown(url: &str, sync: bool) -> &'static Cooldown {
         // Keep the existing sync-loop scope; a file audit limit must not
         // make a healthy device appear offline or suppress other audit types.
-        if sync {
+        if url.ends_with("/api/inventory/software") {
+            &SOFTWARE_RATE_COOLDOWN
+        } else if sync {
             &SYNC_RATE_COOLDOWN
         } else if url.ends_with("/api/audit/conn") {
             &CONN_RATE_COOLDOWN
@@ -215,6 +219,14 @@ pub(crate) async fn post(url: String, body: String) -> ResultType<Response> {
         let (status, body) = crate::post_request_with_status(url, body, "").await?;
         Ok(Response { status, body, retry_after: None })
     }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) async fn software_post(url: String, body: String) -> ResultType<Response> {
+    if !url.ends_with("/api/inventory/software") || body.len() > 1024 * 1024 {
+        hbb_common::bail!("Invalid software inventory request");
+    }
+    windows::post(url, body, true).await
 }
 
 /// Heartbeat/system-information failures must not be parsed as success.
