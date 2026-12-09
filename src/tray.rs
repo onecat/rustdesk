@@ -27,7 +27,7 @@ fn local_ipv4_for_tray() -> String {
 
 #[cfg(windows)]
 fn windows_tray_tooltip(ip: &str) -> String {
-    format!("CatDesk\nIP: {ip}")
+    format!("RustDesk\nIP: {ip}")
 }
 
 pub fn start_tray() {
@@ -293,8 +293,8 @@ mod tests {
 
     #[test]
     fn windows_tray_tooltip_contains_only_name_and_ip() {
-        assert_eq!(windows_tray_tooltip("192.168.1.100"), "CatDesk\nIP: 192.168.1.100");
-        assert_eq!(windows_tray_tooltip("--"), "CatDesk\nIP: --");
+        assert_eq!(windows_tray_tooltip("192.168.1.100"), "RustDesk\nIP: 192.168.1.100");
+        assert_eq!(windows_tray_tooltip("--"), "RustDesk\nIP: --");
     }
 }
 

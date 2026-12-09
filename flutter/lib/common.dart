@@ -2091,12 +2091,12 @@ Future<void> configureCatDeskMainWindow({
         }
       }
     } catch (e) {
-      debugPrint('Unable to size CatDesk fixed window: $e');
+      debugPrint('Failed to set window size: $e');
       try {
         await windowManager.setSize(size);
         if (restoreSavedPosition) await windowManager.center();
       } catch (fallbackError) {
-        debugPrint('CatDesk fallback window sizing failed: $fallbackError');
+        debugPrint('Fallback window sizing failed: $fallbackError');
       }
     } finally {
       // Native programmatic resizing does not require enabling user resize.
@@ -2104,7 +2104,7 @@ Future<void> configureCatDeskMainWindow({
         await windowManager.setResizable(false);
         await windowManager.setMaximizable(false);
       } catch (e) {
-        debugPrint('Unable to enforce CatDesk window controls: $e');
+        debugPrint('Failed to apply window controls: $e');
       }
     }
   });
@@ -3156,7 +3156,7 @@ String getWindowName({WindowType? overrideType}) {
   final name = bind.mainGetAppNameSync();
   switch (overrideType ?? kWindowType) {
     case WindowType.Main:
-      return isWindows ? 'CatDesk' : name;
+      return isWindows ? 'RustDesk' : name;
     case WindowType.FileTransfer:
       return "File Transfer - $name";
     case WindowType.ViewCamera:

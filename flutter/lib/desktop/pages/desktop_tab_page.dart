@@ -208,24 +208,47 @@ class _DesktopTabPageState extends State<DesktopTabPage> with WindowListener {
               showMaximize: !isWindows,
               tail: AnimatedBuilder(
                 animation: _managedEntries,
-                builder: (context, _) => Offstage(
-                  offstage: bind.isIncomingOnly() || bind.isDisableSettings() ||
-                      (isWindows && !_managedEntries.visible),
-                  child: ActionIcon(
-                    message: 'Settings',
-                    icon: IconFont.menu,
-                    onTap: () {
-                      if (!isWindows) {
-                        DesktopTabPage.onAddSetting();
-                        return;
-                      }
-                      final generation = _managedEntries.generation;
-                      DesktopTabPage.onAddSetting(entryStillVisible: () =>
-                          mounted && _managedEntries.visible &&
-                          _managedEntries.generation == generation);
-                    },
-                    isClose: false,
-                  ),
+                builder: (context, _) => Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (isWindows && _managedEntries.visible)
+                      ActionIcon(
+                        key: const ValueKey('managed-admin-action'),
+                        message: _managedEntries.isAdminUnlocked
+                            ? '锁定管理模式'
+                            : '管理模式',
+                        icon: _managedEntries.isAdminUnlocked
+                            ? Icons.lock_open_rounded
+                            : Icons.lock_rounded,
+                        onTap: () {
+                          if (!_managedEntries.isAdminUnlocked) {
+                            tabController.jumpToByKey(kTabLabelHomePage);
+                          }
+                          _managedEntries.requestAdminAction();
+                        },
+                      ),
+                    if (!bind.isIncomingOnly() &&
+                        !bind.isDisableSettings() &&
+                        (!isWindows || _managedEntries.visible))
+                      ActionIcon(
+                        key: const ValueKey('managed-settings-action'),
+                        message: 'Settings',
+                        icon: IconFont.menu,
+                        onTap: () {
+                          if (!isWindows) {
+                            DesktopTabPage.onAddSetting();
+                            return;
+                          }
+                          final generation = _managedEntries.generation;
+                          DesktopTabPage.onAddSetting(entryStillVisible: () =>
+                              mounted && _managedEntries.visible &&
+                              _managedEntries.generation == generation &&
+                              !bind.isIncomingOnly() &&
+                              !bind.isDisableSettings());
+                        },
+                        isClose: false,
+                      ),
+                  ],
                 ),
               ),
             )));

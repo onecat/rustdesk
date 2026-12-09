@@ -69,8 +69,8 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
   @override
   void initState() {
     super.initState();
-    _managedEntries.addListener(_onEntryVisibilityChanged);
-    windowManager.setTitle('CatDesk');
+    _managedEntries.attachAdminAction(_onAdminAction);
+    windowManager.setTitle('RustDesk');
     if (Platform.isWindows) windowManager.addListener(this);
     WidgetsBinding.instance.addObserver(this);
     gFFI.serverModel.addListener(_onServerModelChanged);
@@ -88,8 +88,13 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     });
   }
 
-  void _onEntryVisibilityChanged() {
-    if (mounted) setState(() {});
+  void _onAdminAction() {
+    if (!mounted) return;
+    if (_adminUnlocked) {
+      _lock();
+    } else if (_managedEntries.visible) {
+      unawaited(_unlock());
+    }
   }
 
   void _onUpdateState() {
@@ -114,7 +119,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
       }
       await _updates.load();
     } catch (e) {
-      debugPrint('Failed to refresh CatDesk runtime state: $e');
+      debugPrint('Failed to refresh runtime state: $e');
     } finally {
       _runtimeRefreshBusy = false;
     }
@@ -140,7 +145,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
     _managedTargetController.dispose();
     _updates.removeListener(_onUpdateState);
     _updates.dispose();
-    _managedEntries.removeListener(_onEntryVisibilityChanged);
+    _managedEntries.detachAdminAction(_onAdminAction);
     if (widget.managedEntries == null) _managedEntries.dispose();
     super.dispose();
   }
@@ -856,7 +861,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
 
     final remoteCard = _card(context, '远程访问', Icons.security_rounded,
       Column(mainAxisSize: MainAxisSize.min, children: [
-        _accessField('CatDesk ID', id, large: true, compact: compactAccess),
+        _accessField('本机 ID', id, large: true, compact: compactAccess),
         _accessField('随机密码', accessPassword, large: true, rotate: true, compact: compactAccess),
         _accessField('IP 地址', endpoint, compact: compactAccess),
       ]));
@@ -885,7 +890,7 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
 
     final runtimeCard = _card(context, '运行状态', Icons.health_and_safety_outlined,
       Column(mainAxisSize: MainAxisSize.min, children: [
-        _row('CatDesk 服务', '', status: _stateLabel(
+        _row('后台服务', '', status: _stateLabel(
           _serviceRunning == null ? '正在获取' :
           _serviceRunning! ? '正常运行' : '未运行', _serviceRunning)),
         _row('服务器连接', '', status: _stateLabel(
@@ -1009,48 +1014,6 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
           color: _pageColor,
           child: Column(
         children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
-            decoration: BoxDecoration(
-              color: _cardColor,
-              border: Border(bottom: BorderSide(color: _lineColor)),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 32, height: 32,
-                  decoration: BoxDecoration(color: MyTheme.accent, borderRadius: BorderRadius.circular(10)),
-                  child: const Icon(Icons.desktop_windows_rounded, color: Colors.white, size: 21),
-                ),
-                const SizedBox(width: 12),
-                const Text('CatDesk', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
-                const Spacer(),
-                if (_adminUnlocked) ...[
-                  Text('管理模式', style: TextStyle(fontSize: 12, color: _mutedColor)),
-                  const SizedBox(width: 10),
-                ],
-                if (_adminUnlocked)
-                  TextButton.icon(
-                    onPressed: _lock,
-                    icon: const Icon(Icons.lock_open_rounded, size: 19),
-                    label: const Text('锁定'),
-                  )
-                else if (_managedEntries.visible)
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: _accent,
-                      side: BorderSide(color: _accent.withOpacity(0.35)),
-                      minimumSize: const Size(0, 34),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                    ),
-                    onPressed: () => _unlock(),
-                    icon: const Icon(Icons.lock_rounded, size: 18),
-                    label: const Text('管理模式'),
-                  ),
-              ],
-            ),
-          ),
           Expanded(
             child: _adminUnlocked
                 ? _managementShell()

@@ -94,10 +94,14 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
 
   // Uri links dispatch
-  const std::wstring main_window_title = L"CatDesk";
+  const std::wstring main_window_title = L"RustDesk";
   HWND hwnd = ::FindWindowW(getWindowClassName(), main_window_title.c_str());
-  if (hwnd == NULL) {
+  if (hwnd == NULL && app_name != main_window_title) {
     hwnd = ::FindWindowW(getWindowClassName(), app_name.c_str());
+  }
+  // Compatibility with an older managed process still alive during upgrade.
+  if (hwnd == NULL) {
+    hwnd = ::FindWindowW(getWindowClassName(), L"CatDesk");
   }
   if (hwnd != NULL) {
     // Allow multiple flutter instances when being executed by parameters

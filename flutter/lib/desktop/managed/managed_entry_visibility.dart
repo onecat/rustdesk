@@ -11,7 +11,28 @@ class ManagedEntryVisibility extends ChangeNotifier {
   Duration? _lastTap;
   int _generation = 0;
 
+  VoidCallback? _adminAction;
+
   bool get visible => _revealed || _adminUnlocked;
+  bool get isAdminUnlocked => _adminUnlocked;
+
+  // The dashboard owns all authentication and locking. The title bar only
+  // dispatches a request to its currently mounted dashboard.
+  void attachAdminAction(VoidCallback action) => _adminAction = action;
+
+  void detachAdminAction(VoidCallback action) {
+    if (_adminAction == action) _adminAction = null;
+  }
+
+  void requestAdminAction() {
+    if (visible) _adminAction?.call();
+  }
+
+  @override
+  void dispose() {
+    _adminAction = null;
+    super.dispose();
+  }
   int get generation => _generation;
 
   void _clearTaps() {

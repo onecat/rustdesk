@@ -44,6 +44,30 @@ void main() {
     expect(entries.visible, isFalse);
   });
 
+  test('title bar dispatches only when visible and a dashboard is attached', () {
+    var calls = 0;
+    void action() { calls++; }
+    entries.attachAdminAction(action);
+    entries.requestAdminAction();
+    expect(calls, 0);
+    taps(0, 5);
+    entries.requestAdminAction();
+    expect(calls, 1);
+    expect(entries.isAdminUnlocked, isFalse);
+    entries.adminUnlocked();
+    expect(entries.isAdminUnlocked, isTrue);
+    entries.requestAdminAction();
+    expect(calls, 2);
+    entries.reset();
+    expect(entries.isAdminUnlocked, isFalse);
+    entries.requestAdminAction();
+    expect(calls, 2);
+    taps(3000, 5);
+    entries.detachAdminAction(action);
+    entries.requestAdminAction();
+    expect(calls, 2);
+  });
+
   test('ordinary window hide discards partial clicks and stale requests', () {
     taps(0, 4);
     final generation = entries.generation;
