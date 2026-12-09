@@ -33,6 +33,16 @@ EDITS = [
     "src/socket_client.rs",
     "pub async fn query_nip_io(addr: &SocketAddr) -> ResultType<SocketAddr> {\n    tokio::net::lookup_host(format!(\"{}.nip.io:{}\", addr.ip(), addr.port()))\n        .await?\n        .find(|x| x.is_ipv6())\n        .context(\"Failed to get ipv6 from nip.io\")\n}\n\n#[inline]\npub fn ipv4_to_ipv6(addr: String, ipv4: bool) -> String {\n    if !ipv4 && crate::is_ipv4_str(&addr) {\n        if let Some(ip) = addr.split(':').next() {\n            return addr.replace(ip, &format!(\"{ip}.nip.io\"));\n        }\n    }\n    addr\n}\n\n",
     "pub async fn query_nip_io(_addr: &SocketAddr) -> ResultType<SocketAddr> {\n    // CATDESK_NETWORK_POLICY: fail closed; never resolve a third-party DNS alias.\n    anyhow::bail!(\"IPv4-to-IPv6 DNS alias conversion is disabled\")\n}\n\n#[inline]\npub fn ipv4_to_ipv6(addr: String, _ipv4: bool) -> String {\n    addr\n}\n\n"
+  ],
+  [
+    "src/socket_client.rs",
+    "        return Ok(Stream::WebRTC(\n            webrtc::WebRTCStream::new(&target.to_string(), false, ms_timeout).await?,\n        ));",
+    "        anyhow::bail!(\"WebRTC endpoints are disabled by CatDesk policy\");"
+  ],
+  [
+    "src/webrtc.rs",
+    "        Self::parse_ice_servers(&config::Config::get_option(\n            config::keys::OPTION_ICE_SERVERS,\n        ))",
+    "        // Managed builds do not accept a saved custom STUN/TURN list.\n        Vec::new()"
   ]
 ]
 
