@@ -102,16 +102,22 @@ async fn start_hbbs_sync_async() {
     loop {
         tokio::select! {
             _ = interval.tick() => {
-                if blocked_until.map(|until| Instant::now() < until).unwrap_or(false) {
-                    continue;
-                }
                 let url = heartbeat_url();
                 let id = Config::get_id();
                 if url.is_empty() {
+                    #[cfg(target_os = "windows")]
+                    software.cancel_upload();
                     *PRO.lock().unwrap() = false;
                     continue;
                 }
                 if config::option2bool("stop-service", &Config::get_option("stop-service")) {
+                    #[cfg(target_os = "windows")]
+                    software.cancel_upload();
+                    continue;
+                }
+                if blocked_until.map(|until| Instant::now() < until).unwrap_or(false) {
+                    #[cfg(target_os = "windows")]
+                    software.cancel_upload();
                     continue;
                 }
                 #[cfg(target_os = "windows")]
