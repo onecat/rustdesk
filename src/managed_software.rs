@@ -42,12 +42,6 @@ fn next_scan_delay(observed: bool) -> Duration {
 }
 fn digest(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 
-fn clean(value: &str, max_chars: usize) -> Option<String> {
-    let result: String = value.chars().filter(|c| !c.is_control()).take(max_chars).collect();
-    let result = result.trim();
-    (!result.is_empty()).then(|| result.to_owned())
-}
-
 fn install_date(value: &str) -> Option<String> {
     if value.len() != 8 || !value.bytes().all(|v| v.is_ascii_digit()) { return None; }
     chrono::NaiveDate::parse_from_str(value, "%Y%m%d").ok()
@@ -61,55 +55,84 @@ fn product_code(key: &str, msi: Option<u32>) -> Option<String> {
     Some(id.hyphenated().to_string())
 }
 
-fn raw(key: &RegKey, name: &str) -> io::Result<Option<(REG_VALUE_TYPE, Vec<u8>)>> {
-    let name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-    let mut buffer = [0u8; MAX_VALUE_BYTES];
-    let mut len = buffer.len() as u32;
-    let mut kind = REG_VALUE_TYPE::default();
-    let rc = unsafe {
-        RegQueryValueExW(HKEY(key.raw_handle() as _), PCWSTR(name.as_ptr()), None,
-            Some(&mut kind), Some(buffer.as_mut_ptr()), Some(&mut len))
-    };
-    match rc.0 {
-        0 if len as usize <= buffer.len() => Ok(Some((kind, buffer[..len as usize].to_vec()))),
-        0 => Err(io::Error::new(io::ErrorKind::InvalidData, "registry value length")),
-        2 => Ok(None),
-        n => Err(io::Error::from_raw_os_error(n as i32)),
-    }
+// One reusable scratch buffer per scan view; no per-value byte or UTF-16
+// heap buffer. All registry value names are fixed short ASCII literals.
+struct RegistryReader {
+    buffer: [u8; MAX_VALUE_BYTES],
 }
 
-fn string(key: &RegKey, name: &str, max_chars: usize, complete: &mut bool) -> Option<String> {
-    match raw(key, name) {
-        Ok(Some((kind, bytes))) if (kind == REG_SZ || kind == REG_EXPAND_SZ) && bytes.len() % 2 == 0 => {
-            let utf16: Vec<u16> = bytes.chunks_exact(2)
-                .map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
-            // REG_SZ may lack a terminator. Embedded NUL followed by data
-            // is malformed, not a valid shortened software identity.
-            let end = utf16.iter().position(|c| *c == 0).unwrap_or(utf16.len());
-            if utf16[end..].iter().any(|c| *c != 0) {
-                *complete = false;
-                return None;
-            }
-            match String::from_utf16(&utf16[..end]) {
-                Ok(value) => {
-                    if value.chars().count() > max_chars { *complete = false; }
-                    clean(&value, max_chars)
-                }
-                Err(_) => { *complete = false; None }
-            }
+impl RegistryReader {
+    fn raw(&mut self, key: &RegKey, name: &str) -> io::Result<Option<(REG_VALUE_TYPE, &[u8])>> {
+        let mut wide_name = [0u16; 32];
+        if !name.is_ascii() || name.len() >= wide_name.len() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "registry value name"));
         }
-        Ok(None) => None,
-        _ => { *complete = false; None }
+        for (dst, src) in wide_name.iter_mut().zip(name.bytes()) {
+            *dst = u16::from(src);
+        }
+        let mut len = self.buffer.len() as u32;
+        let mut kind = REG_VALUE_TYPE::default();
+        let rc = unsafe {
+            RegQueryValueExW(HKEY(key.raw_handle() as _), PCWSTR(wide_name.as_ptr()), None,
+                Some(&mut kind), Some(self.buffer.as_mut_ptr()), Some(&mut len))
+        };
+        match rc.0 {
+            0 if len as usize <= self.buffer.len() => Ok(Some((kind, &self.buffer[..len as usize]))),
+            0 => Err(io::Error::new(io::ErrorKind::InvalidData, "registry value length")),
+            2 => Ok(None),
+            n => Err(io::Error::from_raw_os_error(n as i32)),
+        }
+    }
+
+    fn string(&mut self, key: &RegKey, name: &str, max_chars: usize, complete: &mut bool) -> Option<String> {
+        match self.raw(key, name) {
+            Ok(Some((kind, bytes))) if kind == REG_SZ || kind == REG_EXPAND_SZ =>
+                decode_string(bytes, max_chars, complete),
+            Ok(None) => None,
+            _ => { *complete = false; None }
+        }
+    }
+
+    fn number(&mut self, key: &RegKey, name: &str, complete: &mut bool) -> Option<u32> {
+        match self.raw(key, name) {
+            Ok(Some((kind, bytes))) if kind == REG_DWORD && bytes.len() == 4 =>
+                Some(u32::from_le_bytes(bytes.try_into().ok()?)),
+            Ok(None) => None,
+            _ => { *complete = false; None }
+        }
     }
 }
 
-fn number(key: &RegKey, name: &str, complete: &mut bool) -> Option<u32> {
-    match raw(key, name) {
-        Ok(Some((kind, bytes))) if kind == REG_DWORD && bytes.len() == 4 =>
-            Some(u32::from_le_bytes(bytes.try_into().ok()?)),
-        Ok(None) => None,
-        _ => { *complete = false; None }
+// Decode directly from the bounded byte buffer. Continue validating after
+// the output limit, including malformed surrogate pairs and embedded NUL.
+fn decode_string(bytes: &[u8], max_chars: usize, complete: &mut bool) -> Option<String> {
+    if bytes.len() % 2 != 0 { *complete = false; return None; }
+    let units = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let mut terminated = false;
+    let mut result = String::new();
+    let mut decoded = 0usize;
+    let mut kept = 0usize;
+    for ch in char::decode_utf16(units) {
+        let Ok(ch) = ch else { *complete = false; return None; };
+        if ch == '\0' { terminated = true; continue; }
+        if terminated { *complete = false; return None; }
+        decoded += 1;
+        if !ch.is_control() && kept < max_chars {
+            result.push(ch);
+            kept += 1;
+        }
     }
+    if decoded > max_chars { *complete = false; }
+    let trimmed = result.trim();
+    if trimmed.is_empty() { return None; }
+    if trimmed.len() != result.len() {
+        // In-place trimming avoids a second String allocation.
+        let start = trimmed.as_ptr() as usize - result.as_ptr() as usize;
+        let end = start + trimmed.len();
+        result.truncate(end);
+        result.drain(..start);
+    }
+    Some(result)
 }
 
 #[derive(Default)]
@@ -141,6 +164,7 @@ fn scan_view(root: &RegKey, path: &str, flags: u32, scope: &'static str,
         Err(_) => return false,
     };
     let mut complete = true;
+    let mut reader = RegistryReader { buffer: [0u8; MAX_VALUE_BYTES] };
     for key in root.enum_keys() {
         if scan.visited >= MAX_KEYS || scan.limited || Instant::now() >= deadline {
             scan.limited = true;
@@ -151,16 +175,16 @@ fn scan_view(root: &RegKey, path: &str, flags: u32, scope: &'static str,
         let entry = match root.open_subkey_with_flags(&name, KEY_QUERY_VALUE | flags) {
             Ok(key) => key, Err(_) => { complete = false; continue; }
         };
-        let Some(display) = string(&entry, "DisplayName", 256, &mut complete) else { continue; };
-        let msi = number(&entry, "WindowsInstaller", &mut complete);
-        let date = string(&entry, "InstallDate", 32, &mut complete);
+        let Some(display) = reader.string(&entry, "DisplayName", 256, &mut complete) else { continue; };
+        let msi = reader.number(&entry, "WindowsInstaller", &mut complete);
+        let date = reader.string(&entry, "InstallDate", 32, &mut complete);
         scan.insert(Item {
             name: display,
-            version: string(&entry, "DisplayVersion", 128, &mut complete),
-            publisher: string(&entry, "Publisher", 256, &mut complete),
+            version: reader.string(&entry, "DisplayVersion", 128, &mut complete),
+            publisher: reader.string(&entry, "Publisher", 256, &mut complete),
             install_date: date.as_deref().and_then(install_date),
-            install_location: string(&entry, "InstallLocation", 512, &mut complete),
-            estimated_size_kib: number(&entry, "EstimatedSize", &mut complete),
+            install_location: reader.string(&entry, "InstallLocation", 512, &mut complete),
+            estimated_size_kib: reader.number(&entry, "EstimatedSize", &mut complete),
             registry_view: view,
             scope,
             product_code: product_code(&name, msi),
@@ -396,10 +420,28 @@ mod tests {
     fn normalize_fields() {
         assert_eq!(install_date("20260228").as_deref(), Some("2026-02-28"));
         assert_eq!(install_date("20260230"), None);
-        assert_eq!(clean(" A\r\nB ", 32).as_deref(), Some("AB"));
+        let bytes: Vec<u8> = " A\r\nB ".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let mut complete = true;
+        assert_eq!(decode_string(&bytes, 32, &mut complete).as_deref(), Some("AB"));
+        assert!(complete);
         assert!(product_code("{12345678-1234-1234-1234-123456789abc}", Some(1)).is_some());
         assert!(product_code("{12345678-1234-1234-1234-123456789abc}", None).is_none());
     }
+    #[test]
+    fn registry_decoder_preserves_limits_and_rejects_malformed_values() {
+        let encode = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+        let mut complete = true;
+        assert_eq!(decode_string(&encode("测试\0\0"), 10, &mut complete).as_deref(), Some("测试"));
+        assert!(complete);
+        assert_eq!(decode_string(&encode(" A B "), 3, &mut complete).as_deref(), Some("A"));
+        assert!(!complete);
+        for bytes in [vec![1], vec![0x00, 0xd8], encode("A\0B")] {
+            let mut complete = true;
+            assert!(decode_string(&bytes, 10, &mut complete).is_none());
+            assert!(!complete);
+        }
+    }
+
     #[test]
     fn ordinary_loaded_user_hives_only() {
         assert!(user_sid("S-1-5-21-1-2-3-1001"));
