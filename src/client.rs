@@ -438,11 +438,9 @@ impl Client {
         }
         // A managed ID is always resolved by our own rendezvous server.
         // Reject cross-server IDs before the first socket/DNS operation.
-        if crate::managed_config::server_settings_locked()
-            && (peer.contains('@') || interface.get_lch().read().unwrap().other_server.is_some())
-        {
-            bail!("Cross-server connections are disabled by CatDesk policy");
-        }
+        crate::managed_config::check_managed_peer(
+            peer, interface.get_lch().read().unwrap().other_server.is_some()
+        )?;
         // to-do: remember the port for each peer, so that we can retry easier
         if hbb_common::is_ip_str(peer) {
             return Ok((
