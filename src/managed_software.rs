@@ -1,0 +1,379 @@
+//! Bounded, read-only uninstall registry inventory. No shell, filesystem
+//! traversal, MSI repair, offline hive loading or user impersonation.
+use hbb_common::{log, tokio};
+use serde::Serialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeSet, io, thread::JoinHandle, time::{Duration, Instant}};
+use winreg::{enums::{HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY}, RegKey};
+use windows::{core::PCWSTR, Win32::System::Registry::{HKEY, REG_VALUE_TYPE, REG_SZ,
+    REG_EXPAND_SZ, REG_DWORD, RegQueryValueExW}};
+use crate::hbbs_http::managed_api::{self, Response};
+
+const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+const START_DELAY: Duration = Duration::from_secs(60);
+const INTERVAL: Duration = Duration::from_secs(86400);
+const FAILED_INTERVAL: Duration = Duration::from_secs(3600);
+const UPLOAD_RETRY: Duration = Duration::from_secs(120);
+const SCAN_BUDGET: Duration = Duration::from_secs(30);
+const MAX_ITEMS: usize = 2048;
+const MAX_KEYS: usize = 8192;
+const MAX_HIVES: usize = 64;
+const MAX_VALUE_BYTES: usize = 4096;
+const MAX_PAYLOAD: usize = 1024 * 1024;
+const MAX_LIST_BYTES: usize = MAX_PAYLOAD - 8192;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+struct Item {
+    name: String,
+    version: Option<String>,
+    publisher: Option<String>,
+    install_date: Option<String>,
+    install_location: Option<String>,
+    estimated_size_kib: Option<u32>,
+    registry_view: &'static str,
+    scope: &'static str,
+    product_code: Option<String>,
+}
+
+fn unix_now() -> i64 { chrono::Utc::now().timestamp() }
+fn digest(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
+
+fn clean(value: &str, max_chars: usize) -> Option<String> {
+    let result: String = value.chars().filter(|c| !c.is_control()).take(max_chars).collect();
+    let result = result.trim();
+    (!result.is_empty()).then(|| result.to_owned())
+}
+
+fn install_date(value: &str) -> Option<String> {
+    if value.len() != 8 || !value.bytes().all(|v| v.is_ascii_digit()) { return None; }
+    chrono::NaiveDate::parse_from_str(value, "%Y%m%d").ok()
+        .map(|date| date.format("%Y-%m-%d").to_string())
+}
+
+fn product_code(key: &str, msi: Option<u32>) -> Option<String> {
+    if msi != Some(1) || !key.starts_with('{') || !key.ends_with('}') { return None; }
+    let id = uuid::Uuid::parse_str(key).ok()?;
+    if id.is_nil() { return None; }
+    Some(id.hyphenated().to_string())
+}
+
+fn raw(key: &RegKey, name: &str) -> io::Result<Option<(REG_VALUE_TYPE, Vec<u8>)>> {
+    let name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut buffer = [0u8; MAX_VALUE_BYTES];
+    let mut len = buffer.len() as u32;
+    let mut kind = REG_VALUE_TYPE::default();
+    let rc = unsafe {
+        RegQueryValueExW(HKEY(key.raw_handle() as _), PCWSTR(name.as_ptr()), None,
+            Some(&mut kind), Some(buffer.as_mut_ptr()), Some(&mut len))
+    };
+    match rc.0 {
+        0 if len as usize <= buffer.len() => Ok(Some((kind, buffer[..len as usize].to_vec()))),
+        2 => Ok(None),
+        n => Err(io::Error::from_raw_os_error(n as i32)),
+    }
+}
+
+fn string(key: &RegKey, name: &str, max_chars: usize, complete: &mut bool) -> Option<String> {
+    match raw(key, name) {
+        Ok(Some((kind, bytes))) if (kind == REG_SZ || kind == REG_EXPAND_SZ) && bytes.len() % 2 == 0 => {
+            let utf16: Vec<u16> = bytes.chunks_exact(2)
+                .map(|b| u16::from_le_bytes([b[0], b[1]])).take_while(|c| *c != 0).collect();
+            match String::from_utf16(&utf16) {
+                Ok(value) => {
+                    if value.chars().count() > max_chars { *complete = false; }
+                    clean(&value, max_chars)
+                }
+                Err(_) => { *complete = false; None }
+            }
+        }
+        Ok(None) => None,
+        _ => { *complete = false; None }
+    }
+}
+
+fn number(key: &RegKey, name: &str, complete: &mut bool) -> Option<u32> {
+    match raw(key, name) {
+        Ok(Some((kind, bytes))) if kind == REG_DWORD && bytes.len() == 4 =>
+            Some(u32::from_le_bytes(bytes.try_into().ok()?)),
+        Ok(None) => None,
+        _ => { *complete = false; None }
+    }
+}
+
+#[derive(Default)]
+struct Scan {
+    rows: BTreeSet<Item>,
+    visited: usize,
+    bytes: usize,
+    limited: bool,
+}
+impl Scan {
+    fn insert(&mut self, item: Item) {
+        if self.rows.contains(&item) { return; }
+        let size = serde_json::to_vec(&item).map(|v| v.len() + 1).unwrap_or(MAX_PAYLOAD);
+        if self.rows.len() >= MAX_ITEMS || self.bytes.saturating_add(size) > MAX_LIST_BYTES {
+            self.limited = true;
+            return;
+        }
+        self.bytes += size;
+        self.rows.insert(item);
+    }
+}
+
+fn scan_view(root: &RegKey, path: &str, flags: u32, scope: &'static str,
+    view: &'static str, scan: &mut Scan, deadline: Instant) -> bool {
+    if scan.limited || Instant::now() >= deadline { return false; }
+    let root = match root.open_subkey_with_flags(path, KEY_READ | flags) {
+        Ok(key) => key,
+        Err(e) if e.raw_os_error() == Some(2) => return true,
+        Err(_) => return false,
+    };
+    let mut complete = true;
+    for key in root.enum_keys() {
+        if scan.visited >= MAX_KEYS || scan.limited || Instant::now() >= deadline {
+            scan.limited = true;
+            return false;
+        }
+        scan.visited += 1;
+        let name = match key { Ok(name) => name, Err(_) => { complete = false; break; } };
+        let entry = match root.open_subkey_with_flags(&name, KEY_READ | flags) {
+            Ok(key) => key, Err(_) => { complete = false; continue; }
+        };
+        let Some(display) = string(&entry, "DisplayName", 256, &mut complete) else { continue; };
+        let msi = number(&entry, "WindowsInstaller", &mut complete);
+        let date = string(&entry, "InstallDate", 32, &mut complete);
+        scan.insert(Item {
+            name: display,
+            version: string(&entry, "DisplayVersion", 128, &mut complete),
+            publisher: string(&entry, "Publisher", 256, &mut complete),
+            install_date: date.as_deref().and_then(install_date),
+            install_location: string(&entry, "InstallLocation", 512, &mut complete),
+            estimated_size_kib: number(&entry, "EstimatedSize", &mut complete),
+            registry_view: view,
+            scope,
+            product_code: product_code(&name, msi),
+        });
+    }
+    complete && !scan.limited
+}
+
+fn user_sid(value: &str) -> bool {
+    let rest = value.strip_prefix("S-1-5-21-").or_else(|| value.strip_prefix("S-1-12-1-"));
+    rest.map_or(false, |s| s.split('-').count() == 4
+        && s.split('-').all(|n| !n.is_empty() && n.parse::<u32>().is_ok()))
+}
+
+struct Snapshot {
+    collected_at: i64,
+    complete: bool,
+    hash: String,
+    canonical: String,
+}
+
+fn collect() -> Snapshot {
+    let deadline = Instant::now() + SCAN_BUDGET;
+    let mut scan = Scan::default();
+    let machine = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let machine64 = scan_view(&machine, UNINSTALL, KEY_WOW64_64KEY, "machine", "64-bit", &mut scan, deadline);
+    let machine32 = scan_view(&machine, UNINSTALL, KEY_WOW64_32KEY, "machine", "32-bit", &mut scan, deadline);
+    let users = RegKey::predef(HKEY_USERS);
+    let mut user_complete = true;
+    let mut loaded_users = 0usize;
+    // Only loaded ordinary user hives. The per-user SOFTWARE key is shared
+    // on supported Windows versions. Never emit SID or load offline hives.
+    for (index, sid) in users.enum_keys().enumerate() {
+        if index >= MAX_KEYS || Instant::now() >= deadline || scan.limited {
+            user_complete = false; break;
+        }
+        let sid = match sid { Ok(sid) => sid, Err(_) => { user_complete = false; break; } };
+        if !user_sid(&sid) { continue; }
+        if loaded_users >= MAX_HIVES { user_complete = false; break; }
+        loaded_users += 1;
+        let path = format!(r"{}\{}", sid, UNINSTALL);
+        user_complete &= scan_view(&users, &path, KEY_WOW64_64KEY, "user", "shared", &mut scan, deadline);
+    }
+    let complete = machine64 && machine32 && user_complete && !scan.limited;
+    let canonical = json!({
+        "items": scan.rows,
+        "coverage": {
+            "machine_64": machine64,
+            "machine_32": machine32,
+            "loaded_users_complete": user_complete,
+            "loaded_user_hives": loaded_users,
+            "all_user_profiles": false,
+            "limited": scan.limited,
+        },
+        "complete": complete,
+    }).to_string();
+    Snapshot { collected_at: unix_now(), complete, hash: digest(canonical.as_bytes()), canonical }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct UploadKey { url: String, id: String, uuid: String, hash: String }
+
+pub(crate) struct SoftwareInventory {
+    next_due: Instant,
+    worker: Option<JoinHandle<Snapshot>>,
+    snapshot: Option<Snapshot>,
+    last_attempt_at: Option<i64>,
+    last_success_at: Option<i64>,
+    attempt_status: &'static str,
+    acknowledged: Option<UploadKey>,
+    acknowledged_at: Option<Instant>,
+    uploading: Option<(UploadKey, tokio::task::JoinHandle<hbb_common::ResultType<Response>>)>,
+    upload_after: Option<Instant>,
+}
+
+impl Default for SoftwareInventory {
+    fn default() -> Self {
+        Self {
+            next_due: Instant::now() + START_DELAY, worker: None, snapshot: None,
+            last_attempt_at: None, last_success_at: None, attempt_status: "not_collected",
+            acknowledged: None, acknowledged_at: None, uploading: None, upload_after: None,
+        }
+    }
+}
+
+impl SoftwareInventory {
+    // Backend can request a cached retransmission, not a new registry scan.
+    // Limit successful explicit resends to one per 24h; failure retry is separate.
+    pub(crate) fn request_resend(&mut self) {
+        if self.acknowledged_at.map_or(true, |at| at.elapsed() >= INTERVAL) {
+            self.acknowledged = None;
+        }
+    }
+
+    pub(crate) async fn tick(&mut self, url: &str, id: &str, uuid: &str) {
+        let now = Instant::now();
+        if self.worker.as_ref().map_or(false, |w| w.is_finished()) {
+            if let Some(worker) = self.worker.take() {
+                let result = worker.join().ok();
+                self.last_attempt_at = Some(result.as_ref().map_or_else(unix_now, |s| s.collected_at));
+                let complete = result.as_ref().map_or(false, |s| s.complete);
+                self.attempt_status = if complete { "complete" } else if result.is_some() { "partial" } else { "failed" };
+                if let Some(result) = result {
+                    if complete { self.last_success_at = Some(result.collected_at); }
+                    self.snapshot = Some(result);
+                }
+                self.next_due = now + if complete { INTERVAL } else { FAILED_INTERVAL };
+            }
+        }
+        // Only the local schedule may initiate a registry scan.
+        if self.worker.is_none() && now >= self.next_due {
+            match std::thread::Builder::new().name("catdesk-software".into()).spawn(collect) {
+                Ok(worker) => self.worker = Some(worker),
+                Err(_) => {
+                    self.attempt_status = "failed";
+                    self.last_attempt_at = Some(unix_now());
+                    self.next_due = now + FAILED_INTERVAL;
+                    log::warn!("CatDesk software inventory worker could not start");
+                }
+            }
+        }
+
+        // Await only a finished task; HTTP I/O runs on the existing runtime.
+        if self.uploading.as_ref().map_or(false, |(_, task)| task.is_finished()) {
+            if let Some((key, task)) = self.uploading.take() {
+                match task.await {
+                    Ok(Ok(response)) if (200..300).contains(&response.status)
+                        && response.body == "SOFTWARE_UPDATED" => {
+                        self.acknowledged = Some(key);
+                        self.acknowledged_at = Some(Instant::now());
+                        self.upload_after = None;
+                    }
+                    Ok(Ok(response)) => {
+                        // Unsupported endpoint or permanent rejection: avoid hammering legacy backends.
+                        let minimum = if matches!(response.status, 400 | 404 | 405 | 413 | 422) {
+                            FAILED_INTERVAL
+                        } else { UPLOAD_RETRY };
+                        self.upload_after = Some(Instant::now() + response.retry_after.unwrap_or(minimum).max(minimum));
+                        log::warn!("CatDesk software inventory upload rejected (HTTP {})", response.status);
+                    }
+                    _ => {
+                        self.upload_after = Some(Instant::now() + UPLOAD_RETRY);
+                        log::warn!("CatDesk software inventory upload failed");
+                    }
+                }
+            }
+        }
+        if self.uploading.is_some() || self.upload_after.map_or(false, |at| now < at) || id.is_empty() {
+            return;
+        }
+        let Some(snapshot) = self.snapshot.as_ref() else { return; };
+        let Some(base) = url.strip_suffix("/api/heartbeat") else { return; };
+        let key = UploadKey { url: format!("{base}/api/inventory/software"), id: id.to_owned(),
+            uuid: uuid.to_owned(), hash: snapshot.hash.clone() };
+        if self.acknowledged.as_ref() == Some(&key) { return; }
+        // Only the bounded, canonical snapshot is retained; timestamp not in hash.
+        let Ok(data) = serde_json::from_str::<Value>(&snapshot.canonical) else { return; };
+        let body = json!({
+            "schema": 1, "id": id, "uuid": uuid,
+            "managed_version": crate::managed_config::MANAGED_VERSION,
+            "managed_build": crate::managed_config::MANAGED_BUILD,
+            "collected_at": snapshot.collected_at, "hash": snapshot.hash,
+            "inventory": data,
+        }).to_string();
+        if body.len() > MAX_PAYLOAD {
+            self.upload_after = Some(now + FAILED_INTERVAL);
+            log::warn!("CatDesk software inventory payload exceeds size limit");
+            return;
+        }
+        let endpoint = key.url.clone();
+        self.uploading = Some((key, tokio::spawn(async move { managed_api::software_post(endpoint, body).await })));
+    }
+
+    pub(crate) fn status(&self) -> Value {
+        let snapshot = self.snapshot.as_ref();
+        json!({
+            "collected_at": snapshot.map(|s| s.collected_at),
+            "last_attempt_at": self.last_attempt_at,
+            "last_success_at": self.last_success_at,
+            "status": self.attempt_status,
+            "hash": snapshot.map(|s| s.hash.as_str()),
+            "complete": snapshot.map(|s| s.complete),
+            "collecting": self.worker.is_some(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn normalize_fields() {
+        assert_eq!(install_date("20260228").as_deref(), Some("2026-02-28"));
+        assert_eq!(install_date("20260230"), None);
+        assert_eq!(clean(" A\r\nB ", 32).as_deref(), Some("AB"));
+        assert!(product_code("{12345678-1234-1234-1234-123456789abc}", Some(1)).is_some());
+        assert!(product_code("{12345678-1234-1234-1234-123456789abc}", None).is_none());
+    }
+    #[test]
+    fn ordinary_loaded_user_hives_only() {
+        assert!(user_sid("S-1-5-21-1-2-3-1001"));
+        assert!(user_sid("S-1-12-1-1-2-3-4"));
+        assert!(!user_sid("S-1-5-18"));
+        assert!(!user_sid("S-1-5-21-1-2-3-1001_Classes"));
+        assert!(!user_sid(".DEFAULT"));
+    }
+    #[test]
+    fn resend_cannot_change_scan_schedule() {
+        let mut state = SoftwareInventory::default();
+        let due = state.next_due;
+        state.request_resend();
+        assert_eq!(state.next_due, due);
+        state.acknowledged_at = Some(Instant::now());
+        state.acknowledged = Some(UploadKey { url: "x".into(), id: "1".into(), uuid: "u".into(), hash: "h".into() });
+        state.request_resend();
+        assert!(state.acknowledged.is_some());
+        assert_eq!(state.next_due, due);
+    }
+    #[test]
+    fn local_read_only_inventory_smoke() {
+        let snapshot = collect();
+        assert_eq!(snapshot.hash, digest(snapshot.canonical.as_bytes()));
+        assert!(snapshot.canonical.len() <= MAX_PAYLOAD);
+        let data: Value = serde_json::from_str(&snapshot.canonical).unwrap();
+        assert!(data["items"].as_array().unwrap().len() <= MAX_ITEMS);
+    }
+}
