@@ -513,8 +513,8 @@ pub fn register_switch_grant(switch_uuid: String) {
             };
             let response = match serde_json::from_str::<Value>(&response) {
                 Ok(response) => response,
-                Err(e) => {
-                    log::error!("Failed to register switch grant: invalid response: {}", e);
+                Err(_) => {
+                    log::error!("Failed to register switch grant: invalid response");
                     return;
                 }
             };
