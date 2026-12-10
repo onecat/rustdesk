@@ -23,3 +23,7 @@ Because command-line arguments can be observed by privileged local software whil
 ## Release
 
 The stable 1.5.3-r1 package is published from the exact CI artifact built from the release-trigger commit. The release tag is `managed-1.5.3-r1`.
+
+## R13 maintenance policy (supersedes historical uninstall password behavior)
+
+R13 keeps the native MSI installed-product entry visible. Standard elevated MSI maintenance is authorized by Windows rather than the RustDesk application password. ARP maintenance buttons are restricted; the existing administrative command-line maintenance path remains available. See [R13 MSI maintenance](managed-1.5.3-R13-msi-maintenance.md) for the current policy and validation checklist. Older installed packages retain their original behavior until upgraded.

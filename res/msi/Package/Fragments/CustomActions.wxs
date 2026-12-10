@@ -8,7 +8,6 @@
 		<CustomAction Id="PrepareManagedPasswords" DllEntry="PrepareManagedPasswords" Impersonate="yes" Execute="immediate" Return="check" BinaryRef="Custom_Actions_Dll"/>
 		<CustomAction Id="ApplyManagedPasswords" DllEntry="ApplyManagedPasswords" Impersonate="no" Execute="deferred" Return="check" HideTarget="yes" BinaryRef="Custom_Actions_Dll"/>
 		<CustomAction Id="RemoveManagedPasswordOverrides" DllEntry="RemoveManagedPasswordOverrides" Impersonate="no" Execute="deferred" Return="ignore" BinaryRef="Custom_Actions_Dll"/>
-		<CustomAction Id="VerifyUninstallPassword" DllEntry="VerifyUninstallPassword" Impersonate="yes" Execute="immediate" Return="check" BinaryRef="Custom_Actions_Dll"/>
 		<CustomAction Id="RemoveRuntimeGeneratedFiles" DllEntry="RemoveRuntimeGeneratedFiles" Impersonate="no" Execute="deferred" Return="ignore" BinaryRef="Custom_Actions_Dll"/>
 		<CustomAction Id="TerminateProcesses" DllEntry="TerminateProcesses" Impersonate="yes" Execute="immediate" Return="ignore" BinaryRef="Custom_Actions_Dll"/>
 		<CustomAction Id="TerminateBrokers" DllEntry="TerminateProcesses" Impersonate="yes" Execute="immediate" Return="ignore" BinaryRef="Custom_Actions_Dll"/>

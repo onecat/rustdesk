@@ -59,7 +59,7 @@
 | MSI-04 | 支持独立的 MSI `REMOTE_PASSWORD`、`ADMIN_PASSWORD` 每机覆盖 | `res/msi/CustomActions/CustomActions.cpp`；`CustomActions.wxs` | 分别设置任一属性或同时设置均有效 |
 | MSI-05 | 新装省略覆盖值使用构建默认；升级省略覆盖值保留既有覆盖 | 同上；`src/managed_config.rs` | 覆盖升级后凭证不变 |
 | MSI-06 | MSI 属性 hidden/secure；注册表仅持久化派生材料及 salt | 同上 | 检查安装日志和注册表，无明文持久化 |
-| MSI-07 | 卸载保护：无授权的静默卸载受阻，交互卸载须密码验证；授权卸载清理每机覆盖 | 同上；`docs/managed-r10-install.md` | 静默/交互/错误密码/正确密码及升级例外路径 |
+| MSI-07 | R13：原生 MSI 安装记录保持可见，ARP 不提供卸载/更改按钮；管理员按 Windows 权限通过 MSI 标准命令卸载，显式卸载清理每机覆盖。旧版密码验证为历史行为 | `Package.wxs`、`Components/RustDesk.wxs`；`docs/managed-1.5.3-R13-msi-maintenance.md` | 安装记录可见、普通用户权限、管理员交互/静默卸载、修复及升级 |
 | MSI-08 | 保留 RustDesk EXE、服务名、MSI 升级身份、配置路径与发布标签体系 | `res/msi/`；`src/core_main.rs`；R3 文档 | 覆盖升级而非并行安装，服务与配置保留 |
 
 部署提示：即使 MSI 属性隐藏，具有本机高权限的软件仍可能观察安装命令行；不得将真实凭证写入文档、明文脚本或日志。
@@ -295,3 +295,5 @@ R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身�
 - R13 最终 UI/文案修订（覆盖上述品牌布局及托盘名称）：移除整条首页品牌栏；五连点后在原生标题栏显示纯锁/开锁图标和原设置图标，沿用密码与锁定流程。界面名称及托盘提示改为 RustDesk，字段本机 ID、随机密码、后台服务；底部仍显示 v版本 / Build 构建号。API client_name=CatDesk、managed_version、managed_build 和更新/安装/内部标识不变。九处错误提示、十三处运行日志去除冗余品牌；原窗口查找同步调整并兼容旧标题。见 [实施记录](docs/managed-1.5.3-R13-ui-tray.md)。待 Windows 实机及 CI 验证。
 
 - R13 Review 后续修正：最后会话退出、ID/API URL 变化及停止恢复同步时额外尝试一次心跳，正常空闲 300s/活动 3s 不变；锁屏撤销已显露入口并拒绝迟到管理验证。原定时器、权限及 API 结构不变，待 CI/实机验证。
+
+- R13 MSI 维护调整：保留原生 MSI ARP 注册及产品识别，采用 ARPNOREMOVE、既有 ARPNOMODIFY/ARPNOREPAIR 控制维护按钮，移除 MSI 显式卸载的应用密码 CustomAction 调度及引用；使用 Windows Installer perMachine 授权，保留管理员标准卸载/修复和既有开始菜单卸载快捷方式。远控密码、管理密码、更新、服务和安装路径不变。待 MSI CI/实机验证。
