@@ -61,6 +61,8 @@ jobs:
   generate-bridge:
     needs: validate-api-token
     uses: ./.github/workflows/bridge.yml
+    with:
+      legacy-only: true
 
   build-RustDeskTempTopMostWindow:
     needs: validate-api-token
@@ -180,7 +182,10 @@ jobs:
         run: |
           Push-Location ./flutter
           try {
-            flutter pub get
+            flutter pub get --enforce-lockfile
+            if ($LASTEXITCODE -ne 0) {
+              throw "Managed Flutter dependency resolution failed"
+            }
             flutter analyze --no-fatal-infos --no-fatal-warnings lib/desktop/managed/managed_dashboard.dart lib/desktop/managed/managed_entry_visibility.dart test/managed_entry_visibility_test.dart lib/desktop/managed/managed_lan_page.dart lib/desktop/managed/managed_diagnostics_page.dart lib/desktop/managed/managed_update_controller.dart lib/main.dart lib/common.dart lib/desktop/pages/desktop_tab_page.dart lib/desktop/pages/connection_page.dart lib/common/widgets/peer_tab_page.dart lib/common/widgets/peers_view.dart lib/desktop/managed/managed_ui_style.dart lib/utils/http_service.dart lib/desktop/pages/desktop_home_page.dart lib/desktop/pages/desktop_setting_page.dart
             if ($LASTEXITCODE -ne 0) {
               throw "Managed Flutter dashboard analysis failed"
