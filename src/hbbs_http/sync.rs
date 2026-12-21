@@ -57,12 +57,17 @@ fn idle_heartbeat_interval() -> Duration {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        const MIN_SECS: u64 = 15;
-        const MAX_SECS: u64 = 300;
         let value = Config::get_option(keys::OPTION_API_IDLE_HEARTBEAT_INTERVAL_SECONDS);
-        let seconds = value.trim().parse::<u64>().unwrap_or(MIN_SECS);
-        Duration::from_secs(seconds.clamp(MIN_SECS, MAX_SECS))
+        parse_idle_heartbeat_interval(&value)
     }
+}
+
+#[cfg(all(not(target_os = "windows"), any(not(target_os = "ios"), test)))]
+fn parse_idle_heartbeat_interval(value: &str) -> Duration {
+    const MIN_SECS: u64 = 15;
+    const MAX_SECS: u64 = 300;
+    let seconds = value.trim().parse::<u64>().unwrap_or(MIN_SECS);
+    Duration::from_secs(seconds.clamp(MIN_SECS, MAX_SECS))
 }
 
 #[cfg(any(not(target_os = "ios"), test))]
@@ -714,9 +719,7 @@ mod tests {
 
 #[cfg(test)]
 mod heartbeat_tests {
-    use super::{
-        config::OVERWRITE_SETTINGS, idle_heartbeat_due, idle_heartbeat_interval, keys, Instant,
-    };
+    use super::{idle_heartbeat_due, Instant};
 
     #[tokio::test(start_paused = true)]
     async fn switching_api_bypasses_the_idle_interval() {
@@ -730,21 +733,18 @@ mod heartbeat_tests {
         ));
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn configured_idle_heartbeat_interval() {
-        let key = keys::OPTION_API_IDLE_HEARTBEAT_INTERVAL_SECONDS;
-        let actual = ["", "invalid", "10", "60", "600"].map(|value| {
-            OVERWRITE_SETTINGS
-                .write()
-                .unwrap()
-                .insert(key.into(), value.into());
-            idle_heartbeat_interval().as_secs()
-        });
-        OVERWRITE_SETTINGS.write().unwrap().remove(key);
-        #[cfg(not(target_os = "windows"))]
+        let actual = ["", "invalid", "10", " 60 ", "600"]
+            .map(|value| super::parse_idle_heartbeat_interval(value).as_secs());
         assert_eq!(actual, [15, 15, 15, 60, 300]);
-        #[cfg(target_os = "windows")]
-        assert_eq!(actual, [300; 5]);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn managed_idle_heartbeat_interval_is_fixed() {
+        assert_eq!(super::idle_heartbeat_interval().as_secs(), 300);
     }
 }
 

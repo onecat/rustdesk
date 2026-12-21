@@ -552,7 +552,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
               currentIsWayland ? "wayland-drm-tip" : "login-wayland-drm-tip",
               "Enable", () async {
             await mainSetBoolOption(kOptionAllowDrmCapture, true);
-            setState(() {});
+            if (mounted) setState(() {});
           },
               marginTop: LinuxCards.isEmpty ? 20.0 : 5.0,
               help: 'Help',
