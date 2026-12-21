@@ -15,18 +15,16 @@ use base::config::keys;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-// R13 Managed Windows: reduce idle API traffic only. Other targets
-// retain the existing cadence, and the internal task/session tick stays at 3s.
+// Managed Windows keeps the R13 idle cadence; other targets use the upstream
+// configurable interval. The internal task/session tick stays at 3s.
 #[cfg(target_os = "windows")]
 const TIME_HEARTBEAT: Duration = Duration::from_secs(300);
-#[cfg(not(target_os = "windows"))]
-const TIME_HEARTBEAT: Duration = Duration::from_secs(15);
 const UPLOAD_SYSINFO_TIMEOUT: Duration = Duration::from_secs(120);
 const TIME_CONN: Duration = Duration::from_secs(3);
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(any(not(target_os = "ios"), test))]
 fn heartbeat_due(has_connections: bool, age: Option<Duration>, state_changed: bool) -> bool {
-    has_connections || state_changed || age.map_or(true, |age| age >= TIME_HEARTBEAT)
+    has_connections || state_changed || age.map_or(true, |age| age >= idle_heartbeat_interval())
 }
 
 #[cfg(target_os = "windows")]
@@ -49,6 +47,33 @@ impl HeartbeatState {
         }
         self.had_connections = has_connections;
     }
+}
+
+#[cfg(any(not(target_os = "ios"), test))]
+fn idle_heartbeat_interval() -> Duration {
+    #[cfg(target_os = "windows")]
+    {
+        TIME_HEARTBEAT
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        const MIN_SECS: u64 = 15;
+        const MAX_SECS: u64 = 300;
+        let value = Config::get_option(keys::OPTION_API_IDLE_HEARTBEAT_INTERVAL_SECONDS);
+        let seconds = value.trim().parse::<u64>().unwrap_or(MIN_SECS);
+        Duration::from_secs(seconds.clamp(MIN_SECS, MAX_SECS))
+    }
+}
+
+#[cfg(any(not(target_os = "ios"), test))]
+fn idle_heartbeat_due(url: &str, last_sent: Option<&(String, Instant)>) -> bool {
+    heartbeat_due(
+        false,
+        last_sent
+            .filter(|(last_url, _)| last_url == url)
+            .map(|(_, at)| at.elapsed()),
+        false,
+    )
 }
 
 #[cfg(not(any(target_os = "ios")))]
@@ -121,7 +146,7 @@ async fn start_hbbs_sync_async() {
         Instant::now() + TIME_CONN,
         TIME_CONN,
     ));
-    let mut last_sent: Option<Instant> = None;
+    let mut last_sent: Option<(String, Instant)> = None;
     #[cfg(target_os = "windows")]
     let mut heartbeat_state = HeartbeatState::default();
     let mut info_uploaded = InfoUploaded::default();
@@ -219,10 +244,6 @@ async fn start_hbbs_sync_async() {
                     let ab_alias = Config::get_option(keys::OPTION_PRESET_ADDRESS_BOOK_ALIAS);
                     if !ab_alias.is_empty() {
                         v[keys::OPTION_PRESET_ADDRESS_BOOK_ALIAS] = json!(ab_alias);
-                    }
-                    let ab_password = Config::get_option(keys::OPTION_PRESET_ADDRESS_BOOK_PASSWORD);
-                    if !ab_password.is_empty() {
-                        v[keys::OPTION_PRESET_ADDRESS_BOOK_PASSWORD] = json!(ab_password);
                     }
                     let ab_note = Config::get_option(keys::OPTION_PRESET_ADDRESS_BOOK_NOTE);
                     if !ab_note.is_empty() {
@@ -330,10 +351,10 @@ async fn start_hbbs_sync_async() {
                 let state_changed = heartbeat_state.changed(&url, &id, has_connections);
                 #[cfg(not(target_os = "windows"))]
                 let state_changed = false;
-                if !heartbeat_due(has_connections, last_sent.map(|x| x.elapsed()), state_changed) {
+                if !has_connections && !state_changed && !idle_heartbeat_due(&url, last_sent.as_ref()) {
                     continue;
                 }
-                last_sent = Some(Instant::now());
+                last_sent = Some((url.clone(), Instant::now()));
                 #[cfg(target_os = "windows")]
                 heartbeat_state.record_attempt(&url, &id, has_connections);
                 let mut v = Value::default();
@@ -383,7 +404,13 @@ async fn start_hbbs_sync_async() {
                         let mut strategy_failed = false;
                         if let Some(strategy) = rsp.remove("strategy") {
                             if let Ok(strategy) = serde_json::from_value::<StrategyOptions>(strategy) {
-                                if let Err(error) = handle_config_options(strategy.config_options).await {
+                                #[cfg(all(target_os = "linux", feature = "drm"))]
+                                let drm_capture_was_on = crate::platform::linux::drm_capture_enabled();
+                                let result = handle_config_options(strategy.config_options).await;
+                                // Also after a rejected update: the options outside authentication are applied.
+                                #[cfg(all(target_os = "linux", feature = "drm"))]
+                                crate::platform::linux::sync_drm_capture_to_service(drm_capture_was_on).await;
+                                if let Err(error) = result {
                                     hbb_common::throttled_log!(API_LOG_INTERVAL, error, "Strategy update rejected: {error}");
                                     strategy_failed = true;
                                 } else {
@@ -682,6 +709,42 @@ mod tests {
         ]
         .concat();
         assert_eq!(switch_grant_signed_msg("id1", "c1", "1700000000"), expected);
+    }
+}
+
+#[cfg(test)]
+mod heartbeat_tests {
+    use super::{
+        config::OVERWRITE_SETTINGS, idle_heartbeat_due, idle_heartbeat_interval, keys, Instant,
+    };
+
+    #[tokio::test(start_paused = true)]
+    async fn switching_api_bypasses_the_idle_interval() {
+        let url = "https://a.example/api/heartbeat";
+        let last_sent = (url.to_owned(), Instant::now());
+        tokio::time::advance(super::TIME_CONN).await;
+        assert!(!idle_heartbeat_due(url, Some(&last_sent)));
+        assert!(idle_heartbeat_due(
+            "https://b.example/api/heartbeat",
+            Some(&last_sent)
+        ));
+    }
+
+    #[test]
+    fn configured_idle_heartbeat_interval() {
+        let key = keys::OPTION_API_IDLE_HEARTBEAT_INTERVAL_SECONDS;
+        let actual = ["", "invalid", "10", "60", "600"].map(|value| {
+            OVERWRITE_SETTINGS
+                .write()
+                .unwrap()
+                .insert(key.into(), value.into());
+            idle_heartbeat_interval().as_secs()
+        });
+        OVERWRITE_SETTINGS.write().unwrap().remove(key);
+        #[cfg(not(target_os = "windows"))]
+        assert_eq!(actual, [15, 15, 15, 60, 300]);
+        #[cfg(target_os = "windows")]
+        assert_eq!(actual, [300; 5]);
     }
 }
 
