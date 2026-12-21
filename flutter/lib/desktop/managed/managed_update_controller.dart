@@ -16,10 +16,21 @@ class ManagedUpdateController extends ChangeNotifier {
   Map<String, dynamic> get state => _state;
   bool get checking => _checking;
   String get result => _state['last_result']?.toString() ?? '';
-  int get _stamp => (_state['last_check_unix_ms'] as num?)?.toInt() ??
-      ((_state['last_check_unix'] as num?)?.toInt() ?? 0) * 1000;
-  int get currentBuild => (_state['current_build'] as num?)?.toInt() ?? 0;
-  int? get availableBuild => (_state['available_build'] as num?)?.toInt();
+  int? _number(String key) {
+    final value = _state[key];
+    return value is int && value >= 0 ? value : null;
+  }
+
+  int get _stamp {
+    const maxMillis = 8640000000000000;
+    final millis = _number('last_check_unix_ms');
+    if (millis != null && millis > 0 && millis <= maxMillis) return millis;
+    final seconds = _number('last_check_unix') ?? 0;
+    return seconds <= maxMillis ~/ 1000 ? seconds * 1000 : 0;
+  }
+
+  int get currentBuild => _number('current_build') ?? 0;
+  int? get availableBuild => _number('available_build');
 
   String get latestVersion {
     final version = _state['available_version']?.toString();

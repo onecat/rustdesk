@@ -299,7 +299,9 @@ fn snapshot(path: Option<&Path>) -> Value {
     let api = crate::common::get_api_server(String::new(), String::new());
     out.insert("api_server".to_owned(), if api.is_empty() { Value::Null } else { json!(api) });
     out.insert("managed_auto_update_enabled".to_owned(), json!(
-        crate::managed_config::managed_updates_enabled() && crate::platform::is_installed()));
+        crate::managed_config::managed_updates_enabled()
+            && crate::platform::is_installed()
+            && crate::platform::is_msi_installed().unwrap_or(false)));
     Value::Object(out)
 }
 

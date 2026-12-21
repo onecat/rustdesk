@@ -421,6 +421,9 @@ async fn start_hbbs_sync_async() {
                                 } else {
                                     log::info!("strategy updated");
                                 }
+                            } else {
+                                strategy_failed = true;
+                                hbb_common::throttled_log!(API_LOG_INTERVAL, warn, "Invalid strategy response");
                             }
                         }
                         // Do not advance a failed legacy strategy, but do not

@@ -20,7 +20,7 @@ concurrency:
 
 permissions:
   actions: read
-  contents: write
+  contents: read
 
 env:
   SCITER_RUST_VERSION: "1.75"
@@ -90,6 +90,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Apply and verify pinned managed network policy
@@ -115,6 +116,7 @@ jobs:
             throw "managed_ci_download.ps1 contains PowerShell syntax errors"
           }
           python -m py_compile ./scripts/managed_update_manifest.py
+          if ($LASTEXITCODE -ne 0) { throw "Managed manifest helper syntax check failed" }
           $package = Get-Content ./res/msi/Package/Package.wxs -Raw
           $actions = Get-Content ./res/msi/Package/Fragments/CustomActions.wxs -Raw
           if ($package -notmatch 'Property Id="REMOTE_PASSWORD" Hidden="yes" Secure="yes"' -or
@@ -164,6 +166,7 @@ jobs:
         run: |
           flutter doctor -v
           flutter precache --windows
+          if ($LASTEXITCODE -ne 0) { throw "Flutter Windows precache failed" }
           ./scripts/managed_ci_download.ps1 `
             -Url "https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip" `
             -OutFile "windows-x64-release.zip"
@@ -186,13 +189,13 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               throw "Managed Flutter dependency resolution failed"
             }
-            flutter analyze --no-fatal-infos --no-fatal-warnings lib/desktop/managed/managed_dashboard.dart lib/desktop/managed/managed_entry_visibility.dart test/managed_entry_visibility_test.dart lib/desktop/managed/managed_lan_page.dart lib/desktop/managed/managed_diagnostics_page.dart lib/desktop/managed/managed_update_controller.dart lib/main.dart lib/common.dart lib/desktop/pages/desktop_tab_page.dart lib/desktop/pages/connection_page.dart lib/common/widgets/peer_tab_page.dart lib/common/widgets/peers_view.dart lib/desktop/managed/managed_ui_style.dart lib/utils/http_service.dart lib/desktop/pages/desktop_home_page.dart lib/desktop/pages/desktop_setting_page.dart
+            flutter analyze --no-fatal-infos --no-fatal-warnings lib/desktop/managed/managed_dashboard.dart lib/desktop/managed/managed_entry_visibility.dart test/managed_entry_visibility_test.dart test/managed_update_controller_test.dart lib/desktop/managed/managed_lan_page.dart lib/desktop/managed/managed_diagnostics_page.dart lib/desktop/managed/managed_update_controller.dart lib/main.dart lib/common.dart lib/desktop/pages/desktop_tab_page.dart lib/desktop/pages/connection_page.dart lib/common/widgets/peer_tab_page.dart lib/common/widgets/peers_view.dart lib/desktop/managed/managed_ui_style.dart lib/utils/http_service.dart lib/desktop/pages/desktop_home_page.dart lib/desktop/pages/desktop_setting_page.dart
             if ($LASTEXITCODE -ne 0) {
               throw "Managed Flutter dashboard analysis failed"
             }
-            flutter test test/managed_entry_visibility_test.dart
+            flutter test test/managed_entry_visibility_test.dart test/managed_update_controller_test.dart
             if ($LASTEXITCODE -ne 0) {
-              throw "Managed hidden entry tests failed"
+              throw "Managed Flutter tests failed"
             }
           } finally {
             Pop-Location
@@ -369,6 +372,7 @@ jobs:
             throw "CATDESK_API_TOKEN is missing or invalid"
           }
           python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          if ($LASTEXITCODE -ne 0) { throw "Managed Windows build failed" }
           Move-Item ./flutter/build/windows/x64/runner/Release ./rustdesk
 
           ./scripts/managed_ci_download.ps1 -Url "https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip" -OutFile "usbmmidd_v2.zip"
@@ -406,7 +410,6 @@ jobs:
 
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
-        with: {}
 
       - name: Build MSI
         shell: pwsh
@@ -426,8 +429,11 @@ jobs:
 
           Push-Location ./res/msi
           python preprocess.py --arp --revision-version $msiRevision -d ../../rustdesk
+          if ($LASTEXITCODE -ne 0) { throw "MSI preprocessing failed" }
           nuget restore msi.sln
+          if ($LASTEXITCODE -ne 0) { throw "MSI dependency restore failed" }
           msbuild msi.sln -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
+          if ($LASTEXITCODE -ne 0) { throw "MSI build failed" }
           $msi = Get-ChildItem ./Package/bin/*/Release/en-us/Package.msi | Select-Object -First 1
           if (-not $msi) { throw "Package.msi was not produced" }
           Pop-Location
@@ -464,6 +470,9 @@ jobs:
 
   publish-release:
     name: publish-release
+    permissions:
+      actions: read
+      contents: write
     # Ordinary pushes only create test artifacts. Stable requires explicit approval.
     if: >-
       github.ref == 'refs/heads/rustdesk-managed-1.5.3-r12' &&

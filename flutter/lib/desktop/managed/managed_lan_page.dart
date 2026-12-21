@@ -77,8 +77,8 @@ class _ManagedLanPageState extends State<ManagedLanPage> {
       final decoded = jsonDecode(raw);
       if (decoded is! Map<String, dynamic>) return;
       for (final entry in decoded.entries) {
-        final unix = (entry.value as num?)?.toInt() ?? 0;
-        if (unix > 0) {
+        final unix = entry.value;
+        if (unix is int && unix > 0 && unix <= 8640000000000) {
           _lastSeen[entry.key] =
               DateTime.fromMillisecondsSinceEpoch(unix * 1000);
         }
@@ -175,8 +175,8 @@ class _ManagedLanPageState extends State<ManagedLanPage> {
   }
 
   Future<void> _scan() async {
-    if (_scanning || !await _windowCanScan()) return;
-    if (!mounted) return;
+    if (!mounted || _scanning || !await _windowCanScan()) return;
+    if (!mounted || _scanning) return;
     setState(() => _scanning = true);
 
     try {
@@ -267,6 +267,7 @@ class _ManagedLanPageState extends State<ManagedLanPage> {
 
   Future<String> _probeDirectTarget(_ManagedLanPeer peer) async {
     for (final ip in _directCandidates(peer)) {
+      if (!mounted) return '';
       try {
         final socket = await Socket.connect(
           ip,

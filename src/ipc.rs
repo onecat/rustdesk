@@ -1029,6 +1029,16 @@ async fn handle(data: Data, stream: &mut Connection) {
                     };
                 } else if name == "voice-call-input" {
                     value = crate::audio_service::get_voice_call_input_device();
+                } else if name == "managed-update-idle" {
+                    #[cfg(target_os = "windows")]
+                    {
+                        value = crate::is_server()
+                            .then(|| crate::updater::has_no_active_conns().to_string());
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        value = None;
+                    }
                 } else if name == "unlock-pin" {
                     value = Some(Config::get_unlock_pin());
                 } else {

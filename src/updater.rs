@@ -308,7 +308,13 @@ fn normal_check_interval() -> Duration {
 
 fn check_update(manually: bool) -> ResultType<CheckOutcome> {
     #[cfg(target_os = "windows")]
-    if crate::managed_config::managed_updates_enabled() && crate::platform::is_msi_installed()? {
+    if crate::managed_config::managed_updates_enabled() {
+        if !crate::platform::is_msi_installed()? {
+            if manually {
+                bail!("Managed updates require an MSI installation");
+            }
+            return Ok(CheckOutcome::Done);
+        }
         return check_managed_update();
     }
 
@@ -399,17 +405,6 @@ fn check_managed_update() -> ResultType<CheckOutcome> {
     let payload = parse_managed_manifest(&manifest_text)?;
 
     validate_managed_manifest(&payload, &channel)?;
-    write_managed_state(
-        Some(&payload),
-        false,
-        if manifest_used_fallback {
-            Some("fallback")
-        } else {
-            Some("github")
-        },
-        "checked",
-    );
-
     if payload.build <= crate::managed_config::MANAGED_BUILD {
         log::debug!(
             "Managed client is up to date: current build {}, available build {}",
@@ -457,6 +452,38 @@ fn check_managed_update() -> ResultType<CheckOutcome> {
         payload.mandatory
     );
 
+    // The UI and the server run separate update workers but share the package directory.
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = managed_update_dir();
+    fs::create_dir_all(&dir)?;
+    let lock_path = dir.join("package.lock");
+    // A lock file first created by the service may only be readable by the UI.
+    let lock = OpenOptions::new().read(true).share_mode(0).open(&lock_path);
+    let lock = match lock {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(lock_path),
+        result => result,
+    };
+    let _package_lock = match lock {
+        Ok(file) => file,
+        Err(e) if e.raw_os_error() == Some(32) => return Ok(CheckOutcome::RetrySoon),
+        Err(e) => return Err(e.into()),
+    };
+    write_managed_state(
+        Some(&payload),
+        false,
+        if manifest_used_fallback {
+            Some("fallback")
+        } else {
+            Some("github")
+        },
+        "checked",
+    );
+
     let package_path = download_managed_package(&payload, manifest_used_fallback)?;
     write_managed_state(
         Some(&payload),
@@ -469,9 +496,9 @@ fn check_managed_update() -> ResultType<CheckOutcome> {
         "downloaded",
     );
 
-    if !has_no_active_conns() {
+    if !has_no_active_conns() || (!crate::is_server() && !managed_server_is_idle()) {
         log::info!(
-            "Managed update {} is downloaded; installation deferred because a remote session is active.",
+            "Managed update {} is downloaded; installation deferred until idle is confirmed.",
             payload.version
         );
         write_managed_state(
@@ -487,8 +514,29 @@ fn check_managed_update() -> ResultType<CheckOutcome> {
         return Ok(CheckOutcome::RetrySoon);
     }
 
-    install_managed_package(&payload, &package_path)?;
+    if let Err(error) = install_managed_package(&payload, &package_path) {
+        let message = error.to_string();
+        log::error!("Managed update installation failed: {message}");
+        write_managed_state_with_error(
+            Some(&payload),
+            true,
+            None,
+            "install-failed",
+            Some(&message),
+        );
+        return Ok(CheckOutcome::RetrySoon);
+    }
     Ok(CheckOutcome::Done)
+}
+
+// Manual checks run on the UI process's updater thread. Only the server sees
+// incoming sessions and the controlling-session count reported over IPC.
+#[cfg(target_os = "windows")]
+fn managed_server_is_idle() -> bool {
+    matches!(
+        crate::ipc::get_config("managed-update-idle"),
+        Ok(Some(value)) if value == "true"
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -564,7 +612,13 @@ fn fetch_text_with_fallback(primary: &str, prefer_fallback: bool) -> ResultType<
         match client.get(url).send() {
             Ok(response) if response.status().is_success() => {
                 let mut bytes = Vec::new();
-                response.take((MANAGED_MAX_MANIFEST_BYTES + 1) as u64).read_to_end(&mut bytes)?;
+                if let Err(error) = response
+                    .take((MANAGED_MAX_MANIFEST_BYTES + 1) as u64)
+                    .read_to_end(&mut bytes)
+                {
+                    last_error = format!("Failed to read managed manifest: {error}");
+                    continue;
+                }
                 if bytes.len() > MANAGED_MAX_MANIFEST_BYTES {
                     bail!(
                         "Managed update manifest is too large: {} bytes",
@@ -591,6 +645,7 @@ fn fetch_text_with_fallback(primary: &str, prefer_fallback: bool) -> ResultType<
                 );
             }
             Err(e) => {
+                let e = e.without_url();
                 last_error = format!("{}: {}", url, e);
                 if index + 1 >= sources.len() {
                     break;
@@ -682,10 +737,25 @@ fn managed_state_time(state: &serde_json::Value) -> u64 {
 #[cfg(target_os = "windows")]
 pub fn managed_update_state_json() -> String {
     let path = managed_update_dir().join("state.json");
-    let disk = fs::read_to_string(path).ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+    let disk = File::open(path).ok()
+        .and_then(|file| {
+            let mut bytes = Vec::new();
+            file.take((MANAGED_MAX_MANIFEST_BYTES + 1) as u64)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            if bytes.len() > MANAGED_MAX_MANIFEST_BYTES {
+                return None;
+            }
+            serde_json::from_slice::<serde_json::Value>(&bytes).ok()
+        })
         .filter(|s| s.is_object());
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let disk = disk.filter(|s| u128::from(managed_state_time(s)) <= now);
     let memory = MANAGED_LAST_UI_STATE.lock().ok().and_then(|s| s.clone());
+    let memory = memory.filter(|s| u128::from(managed_state_time(s)) <= now);
     let mut state = match (disk, memory) {
         (Some(d), Some(m)) => if managed_state_time(&m) >= managed_state_time(&d) { m } else { d },
         (Some(d), None) => d,
@@ -756,7 +826,7 @@ fn managed_package_paths(url: &str) -> ResultType<(PathBuf, PathBuf)> {
         .split('/')
         .last()
         .and_then(|s| s.split('?').next())
-        .filter(|s| !s.is_empty() && !s.contains('\\') && !s.contains('/'))
+        .filter(|s| !s.is_empty() && !s.contains(['\\', '/', ':']))
         .ok_or_else(|| hbb_common::anyhow::anyhow!("Invalid managed update package filename"))?;
     let dir = managed_update_dir().join("packages");
     fs::create_dir_all(&dir)?;
@@ -846,42 +916,48 @@ fn download_package_from_source(url: &str, part_path: &Path, expected_size: u64)
         request = request.header(reqwest::header::RANGE, format!("bytes={}-", offset));
     }
 
-    let mut response = request.send()?;
+    let response = request.send().map_err(reqwest::Error::without_url)?;
     let status = response.status();
     if status == reqwest::StatusCode::NOT_FOUND {
         bail!("Managed update package returned HTTP 404 from {}", url);
     }
-    if !(status.is_success() || status == reqwest::StatusCode::PARTIAL_CONTENT) {
+    if status != reqwest::StatusCode::OK && status != reqwest::StatusCode::PARTIAL_CONTENT {
         bail!("Managed update package returned HTTP {} from {}", status, url);
     }
 
-    let mut append = offset > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT;
+    let append = status == reqwest::StatusCode::PARTIAL_CONTENT;
     if append {
-        let expected_prefix = format!("bytes {}-", offset);
-        let content_range_ok = response
+        let range = response
             .headers()
             .get(reqwest::header::CONTENT_RANGE)
-            .and_then(|value| value.to_str().ok())
-            .map(|value| value.starts_with(&expected_prefix))
-            .unwrap_or(false);
-        if !content_range_ok {
-            log::warn!(
-                "Managed update source returned an unexpected Content-Range; restarting download."
-            );
-            append = false;
-            offset = 0;
+            .and_then(|value| value.to_str().ok());
+        if !valid_managed_resume(range, offset, expected_size) {
+            bail!("Managed update source returned an unexpected Content-Range");
         }
     } else if offset > 0 {
         // Server ignored Range. Restart safely from byte zero.
         offset = 0;
     }
 
+    let remaining = expected_size - offset;
+    if response.content_length().is_some_and(|len| len != remaining) {
+        bail!("Managed update response length does not match manifest");
+    }
     let mut file = if append {
         OpenOptions::new().create(true).append(true).open(part_path)?
     } else {
         File::create(part_path)?
     };
-    let copied = std::io::copy(&mut response, &mut file)?;
+    let mut limited = response.take(remaining);
+    let copied = std::io::copy(&mut limited, &mut file)?;
+    if copied != remaining {
+        bail!("Managed update download ended early");
+    }
+    if limited.into_inner().read(&mut [0u8; 1])? != 0 {
+        drop(file);
+        fs::remove_file(part_path)?;
+        bail!("Managed update response exceeds manifest size");
+    }
     file.flush()?;
     file.sync_all()?;
     log::debug!(
@@ -891,6 +967,12 @@ fn download_package_from_source(url: &str, part_path: &Path, expected_size: u64)
         offset
     );
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn valid_managed_resume(range: Option<&str>, offset: u64, size: u64) -> bool {
+    offset > 0 && offset < size
+        && range.is_some_and(|v| v == format!("bytes {offset}-{}/{size}", size - 1))
 }
 
 #[cfg(target_os = "windows")]
@@ -934,33 +1016,14 @@ fn install_managed_package(payload: &ManagedManifestPayload, package_path: &Path
     );
     write_managed_state(Some(payload), true, None, "installing");
 
-    match crate::platform::update_me_msi(path, &payload.package.sha256, true) {
-        Ok(_) => {
-            log::info!(
-                "RustDesk Managed {} build {} installation launched successfully.",
-                payload.version,
-                payload.build
-            );
-            write_managed_state(Some(payload), true, None, "install-success");
-            Ok(())
-        }
-        Err(e) => {
-            let error = e.to_string();
-            write_managed_state_with_error(
-                Some(payload),
-                true,
-                None,
-                "install-failed",
-                Some(&error),
-            );
-            bail!(
-                "Failed to install RustDesk Managed {} build {}: {}",
-                payload.version,
-                payload.build,
-                error
-            )
-        }
-    }
+    crate::platform::update_me_msi(path, &payload.package.sha256, true)?;
+    log::info!(
+        "RustDesk Managed {} build {} installation launched successfully.",
+        payload.version,
+        payload.build
+    );
+    write_managed_state(Some(payload), true, None, "install-success");
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -1407,6 +1470,20 @@ pub fn check_update_as_root() -> ResultType<bool> {
 #[cfg(all(test, target_os = "windows"))]
 mod managed_network_tests {
     use super::*;
+    #[test]
+    fn resume_requires_the_exact_remaining_package_range() {
+        assert!(valid_managed_resume(Some("bytes 40-99/100"), 40, 100));
+        for range in [
+            None,
+            Some("bytes 0-99/100"),
+            Some("bytes 40-89/100"),
+            Some("bytes 40-99/101"),
+        ] {
+            assert!(!valid_managed_resume(range, 40, 100));
+        }
+        assert!(!valid_managed_resume(Some("bytes 0-99/100"), 0, 100));
+    }
+
     #[test]
     fn only_approved_https_update_redirects() {
         for value in [

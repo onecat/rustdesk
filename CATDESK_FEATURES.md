@@ -6,7 +6,7 @@
 
 - 官方基线：RustDesk 1.5.5，`c8fcee54fa301850cbe22190e0c2dc38ba4f67bf`；前一基线为 1.5.3。
 - 正式版基线：CatDesk **1.5.3-R10 / Build 1025**，MSI revision 30001025；发布任务 [#69](https://github.com/onecat/rustdesk/actions/runs/48093142448) 已成功创建 Release、验证资产并回读 Stable manifest（100% rollout，非强制）。正式 Tag `managed-1.5.3-R10` 指向构建源码 `c7486d4c9d0b39b41a8a6384b78b719a92f01032`。
-- 开发候选：**1.5.5-R14 / Build 1029**，MSI revision 30001029，API V1.4；由 R13 合并官方 1.5.5，仅本地源码合并，尚未编译或发布，未晋升 Stable。
+- 开发候选：**1.5.5-R14 / Build 1029**，MSI revision 30001029，API V1.4；由 R13 合并官方 1.5.5，候选分支已推送，尚未编译或发布，未晋升 Stable。
 - 初次盘点：2026-12-08。GitHub compare 对官方基线返回 R8 领先 53 个提交、51 个变更文件；R9 在本文档提交前领先 54 个提交。提交数/文件数不等于功能数。
 - 下文「基线」表示版本文档或相关源码所支持的保留要求，并非逐项实机测试结论；R8 功能基线保留于 R10，R9/R10 API 功能已随 R10 正式发布。「待核」表示已有历史线索但未获得充分证据，不得当作当前已实现功能。
 - 编号长期稳定，禁止复用已退役编号；表内同类行为可作为一个回归项，不按代码文件机械计数。除特别标明外，适用 Windows Managed 客户端。
@@ -71,22 +71,22 @@
 | LAN-01 | 默认启用 LAN discovery、本机响应发现 | `src/managed_config.rs`；`src/lan.rs` | 两台 Managed 双向发现 |
 | LAN-02 | 启用 TCP IP 直连，固定默认端口 21118 | `src/managed_config.rs`；`src/server.rs` | IP:21118 直连成功 |
 | LAN-03 | 记录发现报文来源及设备地址，选择有效 IPv4；不能将旁路由当作设备真实地址 | `src/lan.rs`；`src/managed_config.rs` | 多网卡、旁路由环境检查地址；无法确定时不声称已找到真实 IP |
-| LAN-04 | 管理模式 LAN 搜索/过滤/设备卡片、直接连接及 WOL 操作 | `flutter/lib/desktop/managed/managed_lan_page.dart` | 发现设备以正确 IP 连接，WOL 原有行为保留 |
+| LAN-04 | 管理模式 LAN 搜索/过滤/设备卡片、直接连接及 WOL 操作 | `flutter/lib/desktop/managed/managed_lan_page.dart` | 发现设备以正确 IP 连接，WOL 原有行为保留。并发触发不重复扫描，异常时间戳不影响其他设备 |
 | LAN-05 | 首页合并显示 IPv4:21118，可复制；与官方客户端发现互操作作为回归项 | `managed_dashboard.dart`；`src/lan.rs` | 地址显示准确；分别测试官方与 Managed 客户端 |
 
 ### UPD — 独立更新系统（R8 基线；R2/R4/R6 改进）
 
 | ID | 功能 / 保留行为 | 主要实现位置 | 回归验收 |
 |---|---|---|---|
-| UPD-01 | 禁用官方检查与自动更新入口，使用独立 Managed 更新链路 | `src/managed_config.rs`；`src/updater.rs` | 仅受 CatDesk 更新渠道控制 |
+| UPD-01 | 禁用官方检查与自动更新入口，使用独立 Managed 更新链路 | `src/managed_config.rs`；`src/updater.rs` | 仅受 CatDesk 更新渠道控制。非 MSI 安装不进入旧更新流程 |
 | UPD-02 | Stable manifest、channel/schema、版本与 Build 校验 | `src/updater.rs`；`scripts/managed_update_manifest.py` | 错误 manifest/渠道/旧 Build 拒绝 |
 | UPD-03 | 支持分批 rollout、设备 cohort 与非强制更新 | 同上 | 0%、部分、100% rollout 行为正确 |
-| UPD-04 | 主下载源与 GitHub fallback；严格 HTTPS 与受信更新源 | `src/updater.rs` | 主源异常时正确回退；不接受不可信来源 |
-| UPD-05 | 下载大小与 SHA-256 校验、临时文件和验证后安装 | 同上 | 篡改或截断 MSI 拒绝安装 |
-| UPD-06 | 有活动远程会话时延迟安装，保留 Windows 提权及安全 MSI handoff | 同上；`src/platform/windows.rs` | 远程会话不被更新中断；空闲时按策略安装 |
+| UPD-04 | 主下载源与 GitHub fallback；严格 HTTPS 与受信更新源 | `src/updater.rs` | 主源异常时正确回退；不接受不可信来源。读取主源响应中断时尝试备用源 |
+| UPD-05 | 下载大小与 SHA-256 校验、临时文件和验证后安装 | 同上 | 篡改或截断 MSI 拒绝安装。并发检查不同时写包，续传必须匹配剩余区间 |
+| UPD-06 | 有活动远程会话时延迟安装，保留 Windows 提权及安全 MSI handoff | 同上；`src/platform/windows.rs` | 远程会话不被更新中断；空闲时按策略安装。手动更新需服务端确认空闲，无法确认时延后 |
 | UPD-07 | 自动检查初始随机延迟 120–600 秒、正常周期 6 小时、最短间隔 10 分钟 | `src/updater.rs` | 自动检查频率符合策略 |
 | UPD-08 | 手动检查打断初始延迟、绕过自动检查最短间隔 | 同上；R2 文档 | 启动立即检查；10 分钟内再次检查有效 |
-| UPD-09 | 首页与诊断共享 pending 状态、实际结果和毫秒时间戳；只读状态目录使用进程内回退 | `src/updater.rs`；`managed_update_controller.dart` | 慢请求/离线/并发点击/权限不足时不伪造成功 |
+| UPD-09 | 首页与诊断共享 pending 状态、实际结果和毫秒时间戳；只读状态目录使用进程内回退 | `src/updater.rs`；`managed_update_controller.dart` | 慢请求/离线/并发点击/权限不足时不伪造成功。损坏缓存可恢复，安装启动失败保留独立结果 |
 | UPD-10 | 普通用户可在版本号旁检查更新，不需解锁；新于 Stable 显示无需更新 | `managed_dashboard.dart`；`managed_update_controller.dart` | 锁定/解锁状态均可检查，无重复入口或请求 |
 
 ### UI — 品牌、首页、管理界面（R8 基线；R3–R7 改进）
@@ -113,7 +113,7 @@
 | SYS-01 | Windows 注册表识别版本、edition、DisplayVersion、Build/UBR | `src/managed_config.rs` | Windows 10/11 正确区分，不误标 Windows Server；读取失败回退 |
 | SYS-02 | 首页显示设备、系统及运行资源信息 | `src/managed_config.rs::managed_system_info_json`；`src/flutter_ffi.rs`；Dashboard | 资源值真实，刷新及无数据状态合理 |
 | SYS-03 | 查询实际 Windows 服务运行状态与 LAN 配置状态 | Dashboard；`src/flutter_ffi.rs` | 服务停止或状态未知不能显示健康 |
-| SYS-04 | 保护诊断页面，展示服务器、运行与更新信息 | `flutter/lib/desktop/managed/managed_diagnostics_page.dart` | 锁定时不可进入；解锁后结果真实 |
+| SYS-04 | 保护诊断页面，展示服务器、运行与更新信息 | `flutter/lib/desktop/managed/managed_diagnostics_page.dart` | 锁定时不可进入；解锁后结果真实。诊断超时或关闭页面时终止网络查询进程 |
 | SYS-05 | Managed FFI 桥接、中文/繁中/英文文案与错误回退 | `src/flutter_ffi.rs`；`src/lang/{cn,tw,en}.rs` | 无桥接崩溃、关键文本正常、错误不伪装成功 |
 
 ### REL — 构建与发布（R8 基线）
@@ -121,7 +121,7 @@
 | ID | 功能 / 保留行为 | 主要实现位置 | 回归验收 |
 |---|---|---|---|
 | REL-01 | 官方版本、Managed 版本、Build、MSI revision 同步 | MSI workflow；`src/managed_config.rs` | 元数据一致；Build 单调递增 |
-| REL-02 | 测试构建与正式发布隔离；普通代码推送不晋升 Stable | MSI workflow | 测试构建不改 Stable manifest |
+| REL-02 | 测试构建与正式发布隔离；普通代码推送不晋升 Stable | MSI workflow | 测试构建不改 Stable manifest。构建任务只读，关键命令失败立即中止 |
 | REL-03 | 发布使用准确源码 SHA 和 CI 产物，校验大小/SHA-256/安装包元数据 | MSI workflow；`scripts/managed_update_manifest.py` | 任一验证失败阻止晋升 |
 | REL-04 | 旧 Release 不覆盖，Stable 晋升需明确批准；保持大小写版本后缀兼容及串行发布 | MSI workflow；主分支发布协调；R8 文档 | 不污染旧版本；并发晋升受控 |
 
@@ -203,7 +203,7 @@ R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身�
 | 1.5.3-R11 | 1026 | 低频 Windows 硬件资产快照、API V1.2；#72 测试及构建成功，未发布 |
 | 1.5.3-R12 | 1027 | 每日软件清单、资产时效性、首页刷新修复、API V1.3；候选 |
 | 1.5.3-R13 | 1028 | API V1.4、低频心跳/资产、管理界面及 MSI 维护调整 |
-| 1.5.5-R14 | 1029 | 官方 1.5.5 本地合并候选；保留 R13 行为，待编译及回归验收 |
+| 1.5.5-R14 | 1029 | 官方 1.5.5 合并候选，复核更新、同步、界面与构建流程，待编译及回归验收 |
 
 ### 构建任务维护策略（R10）
 
@@ -277,6 +277,12 @@ R9 安全边界：客户端内置 Token 可被逆向提取，不是设备级身�
 
 详见 [R12 网络访问策略](docs/managed-1.5.3-R12-network-policy.md)。
 
+
+### R14 静态复查补充（待实机验证）
+
+- UPD-05、UPD-06、UPD-09 涉及 `src/updater.rs`、`src/ipc.rs` 和首页、诊断页共用的更新控制器。需验证普通用户与服务并发、会话占用、服务不可达、缓存损坏及失败重试。
+- SYS-02、SYS-05 涉及首页静态信息读取异常及移动端桥接。需验证主机名不可用时的展示和非桌面端兼容性。
+- API-08、CFG 涉及 `src/hbbs_http/sync.rs` 和 `src/managed_client_config.rs`。旧策略解析失败时不能推进时间戳，独立回执仍需处理。自动更新状态应同时反映安装状态及 MSI 类型。
 
 ### CFG — R13 客户端配置管理（部分实施候选，未验收）
 

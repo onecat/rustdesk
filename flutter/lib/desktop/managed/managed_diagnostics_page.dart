@@ -41,6 +41,7 @@ class _ManagedDiagnosticsPageState extends State<ManagedDiagnosticsPage> {
   bool _loadingNetwork = false;
   bool _runningDiagnostics = false;
   late final ManagedUpdateController _updates;
+  Process? _networkProcess;
   bool get _checkingUpdate => _updates.checking;
 
   List<Map<String, dynamic>> _interfaces = const [];
@@ -64,6 +65,7 @@ class _ManagedDiagnosticsPageState extends State<ManagedDiagnosticsPage> {
 
   @override
   void dispose() {
+    _networkProcess?.kill();
     _updates.removeListener(_onUpdateState);
     if (widget.updateController == null) _updates.dispose();
     super.dispose();
@@ -137,7 +139,7 @@ $items | ConvertTo-Json -Compress
 ''';
 
     try {
-      final result = await Process.run(
+      final process = await Process.start(
         'powershell.exe',
         const [
           '-NoProfile',
@@ -147,13 +149,25 @@ $items | ConvertTo-Json -Compress
           '-Command',
           script,
         ],
-      ).timeout(const Duration(seconds: 8));
-
-      if (result.exitCode != 0) {
-        throw Exception(result.stderr.toString().trim());
+      );
+      _networkProcess = process;
+      if (!mounted) process.kill();
+      // Drain both pipes concurrently, even if the page closed during startup.
+      final result = await Future.wait<Object>([
+        process.exitCode,
+        process.stdout.transform(systemEncoding.decoder).join(),
+        process.stderr.transform(systemEncoding.decoder).join(),
+        process.stdin.close().then<Object>((_) => true),
+      ]).timeout(const Duration(seconds: 8), onTimeout: () {
+        process.kill();
+        throw TimeoutException('读取网络信息超时');
+      });
+      if (!mounted) return;
+      if (result[0] != 0) {
+        throw Exception(result[2].toString().trim());
       }
 
-      final text = result.stdout.toString().trim();
+      final text = result[1].toString().trim();
       final decoded = text.isEmpty ? <dynamic>[] : jsonDecode(text);
       final items = decoded is List ? decoded : [decoded];
       final interfaces = <Map<String, dynamic>>[];
@@ -179,6 +193,7 @@ $items | ConvertTo-Json -Compress
         setState(() => _networkError = e.toString());
       }
     } finally {
+      _networkProcess = null;
       if (mounted) setState(() => _loadingNetwork = false);
     }
   }
@@ -270,9 +285,9 @@ $items | ConvertTo-Json -Compress
       _serverConfig[key]?.toString() ?? fallback;
 
   Future<void> _runDiagnostics() async {
-    if (_runningDiagnostics) return;
+    if (!mounted || _runningDiagnostics) return;
     if (_serverConfig.isEmpty) await _loadServerConfig();
-    if (!mounted) return;
+    if (!mounted || _runningDiagnostics) return;
 
     setState(() => _runningDiagnostics = true);
     final rendezvous =
@@ -518,10 +533,8 @@ $items | ConvertTo-Json -Compress
   }
 
   Widget _updateSection() {
-    final currentBuild =
-        (_updateState['current_build'] as num?)?.toInt() ?? 0;
-    final availableBuild =
-        (_updateState['available_build'] as num?)?.toInt();
+    final currentBuild = _updates.currentBuild;
+    final availableBuild = _updates.availableBuild;
 
     return Column(
       children: [

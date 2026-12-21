@@ -243,21 +243,32 @@ class _ManagedDashboardPageState extends State<ManagedDashboardPage>
   }
 
   Future<void> _loadStaticInfo() async {
-    final version = await bind.mainGetCommon(key: 'managed-version');
-    final build = await bind.mainGetCommon(key: 'managed-build');
-    final windowsVersion =
-        await bind.mainGetCommon(key: 'managed-windows-version');
-    if (!mounted) return;
-    setState(() {
-      _computerName = Platform.localHostname;
-      _userName =
-          Platform.environment['USERNAME'] ?? Platform.environment['USER'] ?? '--';
-      _windowsVersion = windowsVersion.isEmpty
-          ? Platform.operatingSystemVersion
-          : windowsVersion;
-      _version = version;
-      _build = build;
-    });
+    try {
+      final version = await bind.mainGetCommon(key: 'managed-version');
+      final build = await bind.mainGetCommon(key: 'managed-build');
+      final windowsVersion =
+          await bind.mainGetCommon(key: 'managed-windows-version');
+      if (!mounted) return;
+      String hostname = '--';
+      try {
+        hostname = Platform.localHostname;
+      } on SocketException catch (e) {
+        debugPrint('Failed to read local hostname: $e');
+      }
+      setState(() {
+        _computerName = hostname;
+        _userName = Platform.environment['USERNAME'] ??
+            Platform.environment['USER'] ??
+            '--';
+        _windowsVersion = windowsVersion.isEmpty
+            ? Platform.operatingSystemVersion
+            : windowsVersion;
+        _version = version;
+        _build = build;
+      });
+    } catch (e) {
+      debugPrint('Failed to load static dashboard information: $e');
+    }
   }
 
   bool _isPrivateIpv4(InternetAddress address) {

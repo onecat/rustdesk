@@ -1211,6 +1211,7 @@ pub fn main_discover() {
 }
 
 pub fn main_managed_check_update() {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Err(e) = crate::updater::manually_check_update() {
         log::warn!("Failed to request Managed update check: {}", e);
     }
@@ -2793,7 +2794,10 @@ pub fn main_get_common(key: String) -> String {
     } else if key == "managed-server-config" {
         return crate::managed_config::managed_server_config_json();
     } else if key == "managed-update-state" {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         return crate::updater::managed_update_state_json();
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        return "{}".to_owned();
     } else if key == "managed-service-running" {
         #[cfg(target_os = "windows")]
         return crate::platform::windows::is_self_service_running().to_string();
